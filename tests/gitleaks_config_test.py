@@ -124,6 +124,14 @@ class Checks(unittest.TestCase):
         self.assertTrue(self.errors(entry(regexes=["^a\x00b$"])))
         self.assertTrue(self.errors(entry(description="a\x7fb")))
 
+    def test_annotations_are_escaped(self):
+        out, errors = gc.assemble(SHARED_TEXT, '[[allowlists]]\n"a\\n::warning::x" = 1\n', "x.toml")
+        self.assertIsNone(out)
+        lines = [gc.annotation(e, "x.toml") for e in errors]
+        self.assertTrue(all("\n" not in a and a.startswith("::error file=x.toml::") for a in lines), lines)
+        self.assertTrue(any("a%0A::warning::x" in a for a in lines), lines)
+        self.assertEqual(gc.annotation("100% done\r\n", "a:b,c"), "::error file=a%3Ab%2Cc::100%25 done%0D%0A")
+
     def test_canaries_are_stable(self):
         self.assertEqual(gc.CANARIES, list(gc.canaries()))
         self.assertGreater(len(gc.CANARIES), 20)

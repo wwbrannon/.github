@@ -26,6 +26,9 @@ permissions:
 jobs:
   gitleaks:
     runs-on: ubuntu-latest
+    # The whole history scans in seconds; this bounds a pathological regex
+    # in a pull request's exceptions, which Python's re checks by backtracking.
+    timeout-minutes: 10
     steps:
       # Full history, and all of it scanned: a secret committed and then
       # deleted is still in the repository for anyone who clones it. The whole

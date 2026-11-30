@@ -244,6 +244,18 @@ def gitleaks_errors(config_text, gitleaks="gitleaks"):
             f"{n}, {lines[n - 1].strip()[:20]}..." for n, rule in sorted(default - assembled)]
 
 
+def annotation(message, name):
+    """message as a GitHub ::error annotation. It can quote the exceptions
+    file, a pull request's copy among them, so it is escaped as GitHub's
+    workflow commands require: a raw newline would start a command of its own."""
+    def data(s):
+        return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if not name:
+        return f"::error::{data(message)}"
+    prop = data(name).replace(":", "%3A").replace(",", "%2C")
+    return f"::error file={prop}::{data(message)}"
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", help="write the config here (default: standard output)")
@@ -263,7 +275,7 @@ def main(argv):
     if not errors and args.gitleaks:
         errors = gitleaks_errors(out, args.gitleaks)
     for e in errors:
-        print(f"::error file={name}::{e}" if name else f"::error::{e}")
+        print(annotation(e, name))
     if errors:
         return 1
     if args.out:
