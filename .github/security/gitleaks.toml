@@ -11,9 +11,9 @@
 # Every allowance here is scoped to the rule it was written for, and says what
 # a finding looks like (regexTarget = "match", the text the rule matched), not
 # where it is: a path or commit allowance would also hide a real secret added
-# there later. To lint locally:
-#   python3 .github/security/gitleaks_config.py .github/security/gitleaks.toml > /tmp/gitleaks.toml
-#   gitleaks git --config /tmp/gitleaks.toml .
+# there later. To scan locally as CI does:
+#   python3 .github/security/gitleaks_config.py --gitleaks gitleaks --out /tmp/gitleaks.toml .github/security/gitleaks.toml
+#   gitleaks git --redact --log-opts=HEAD --ignore-gitleaks-allow --config /tmp/gitleaks.toml .
 
 [extend]
 useDefault = true

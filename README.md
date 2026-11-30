@@ -87,7 +87,7 @@ and assembles the config; to see what a repository's scan would find:
 ```sh
 python3 path/to/.github/security/gitleaks_config.py --gitleaks gitleaks --out /tmp/gitleaks.toml \
   path/to/.github/security/gitleaks.toml .github/security/gitleaks-exceptions.toml
-gitleaks git --config /tmp/gitleaks.toml .
+gitleaks git --redact --log-opts=HEAD --ignore-gitleaks-allow --config /tmp/gitleaks.toml .
 ```
 
 ### Claude review and mentions
