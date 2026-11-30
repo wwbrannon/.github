@@ -79,7 +79,12 @@ jobs:
       # with nothing for them to allow, so that every allowance, one written
       # ahead of the secret it would hide included, reaches the default branch
       # only by someone who can bypass this check, on purpose.
-      # Deleting the file only tightens the scan, so it passes.
+      # Deleting the file only tightens the scan, so it passes. "A change" is
+      # what the change itself does to the file, against its own base -- on a
+      # pull request the merge commit's first parent, in a merge queue the
+      # group's base -- not against the default branch's tip, which may have
+      # moved on or be another branch altogether. A push has no merge to
+      # gate, and a push straight to a protected branch is a bypass already.
       # gitleaks_config.py says what an allowance may be, and with --gitleaks
       # has the pinned gitleaks check that the assembled config still flags a
       # set of made-up credentials. A changed copy is checked the same way
@@ -94,6 +99,8 @@ jobs:
       - name: Scan for secrets
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           for f in .gitleaks.toml .gitleaksignore; do
             if [ -e "$f" ]; then
@@ -115,8 +122,13 @@ jobs:
           fi
           test "$(command -v gitleaks)" = "$RUNNER_TEMP/tools/gitleaks" \
             || { echo "gitleaks isn't the pinned one: $(command -v gitleaks)" >&2; exit 1; }
+          case $EVENT_NAME in
+            pull_request) change_base=$(git rev-parse -q --verify "HEAD^1^{commit}") ;;
+            merge_group) change_base=$(git rev-parse -q --verify "$MERGE_GROUP_BASE^{commit}") ;;
+            *) change_base=HEAD ;;
+          esac
           changed=
-          if ! git diff --quiet "$base" HEAD -- "$exceptions"; then
+          if ! git diff --quiet "$change_base" HEAD -- "$exceptions"; then
             if git cat-file -e "HEAD:$exceptions" 2>/dev/null; then
               git show "HEAD:$exceptions" > "$RUNNER_TEMP/gitleaks-exceptions-changed.toml"
               python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out /dev/null \

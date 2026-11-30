@@ -162,6 +162,10 @@ check("the config is assembled from .shared/ and the default branch's exceptions
       and 'git show "$base:$exceptions"' in security
       and 'git show "HEAD:$exceptions"' in security  # a change to them is checked, not used
       and re.search(r'if \[ -n "\$changed" \]; then\n.*::error file=\$exceptions::.*\n\s+exit 1\n', security) is not None
+      # ...what the change itself does to them, not how they differ from the default branch's tip
+      and 'pull_request) change_base=$(git rev-parse -q --verify "HEAD^1^{commit}")' in security
+      and 'git diff --quiet "$change_base" HEAD -- "$exceptions"' in security
+      and 'git diff --quiet "$base" HEAD' not in security
       # a short name resolves to a tag called origin/<branch> before the branch
       and not re.search(r'(?<![/\w])origin/\$\{?DEFAULT_BRANCH', security.replace(
           '"refs/remotes/origin/$DEFAULT_BRANCH', ""))
