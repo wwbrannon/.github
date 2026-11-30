@@ -92,7 +92,7 @@ jobs:
         uses: ./.shared/.github/actions/claude-review
         with:
           head: ${{ github.event.pull_request.head.sha }}
-          base: origin/${{ github.event.pull_request.base.ref }}
+          base: refs/remotes/origin/${{ github.event.pull_request.base.ref }}
           default-branch: ${{ github.event.repository.default_branch }}
           pr-meta: |-
             PR #${{ github.event.pull_request.number }} by ${{ github.event.pull_request.user.login }}: ${{ github.event.pull_request.title }}

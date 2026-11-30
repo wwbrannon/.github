@@ -14,6 +14,8 @@
   of this repository at its own commit, and checks that checkout out first.
 - The secret scan runs with the shared config, and takes a caller's exceptions
   from its default branch, never from the checkout under review.
+- A branch is named by its full ref, refs/remotes/origin/<branch>: a short
+  origin/<branch> resolves to a tag of that name first.
 """
 import os
 import re
@@ -161,6 +163,15 @@ check("the config is assembled from .shared/ and the default branch's exceptions
       and not re.search(r'(?<![/\w])origin/\$\{?DEFAULT_BRANCH', security.replace(
           '"refs/remotes/origin/$DEFAULT_BRANCH', ""))
       and "exceptions=.github/security/gitleaks-exceptions.toml" in security)
+
+short = []
+for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:
+    for n, line in code_lines(text[f] if f in text else open(f).read()):
+        rest = re.sub(r"refs/(remotes|heads)/origin/", "", line)
+        if re.search(r"(?<![\w/])origin/(\$|\$\{)", rest) and not re.search(r"\becho\b", rest.split(">>")[0]):
+            short.append(f"{f}:{n}")
+check("branches are named by full ref, never a short origin/<branch> a tag can shadow",
+      not short, "; ".join(short))
 
 print(f"\n  {len(action_files) + len(workflow_files)} files, {failed} failed")
 sys.exit(1 if failed else 0)

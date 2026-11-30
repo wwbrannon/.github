@@ -3,7 +3,7 @@
 # tools, and the repository's review criteria in .github/claude-review/prompt.md.
 # Run it from a checkout of the repository under review.
 #
-#   claude-review.sh [HEAD [BASE]]      # defaults: HEAD=HEAD, BASE=origin/<default branch>
+#   claude-review.sh [HEAD [BASE]]      # defaults: HEAD=HEAD, BASE=refs/remotes/origin/<default branch>
 #   claude-review.sh --pr 42            # review a GitHub PR (needs gh)
 #
 # The criteria are read from the default branch (origin/main, say), as the PR
@@ -53,12 +53,12 @@ if [[ ${1:-} == --pr ]]; then
 	head_ref=$(gh pr view "$pr" --json headRefOid -q .headRefOid)
 	base_ref=$(gh pr view "$pr" --json baseRefName -q .baseRefName)
 	[[ -n ${CLAUDE_REVIEW_OFFLINE:-} ]] || git fetch --quiet origin "$base_ref" "pull/$pr/head"
-	base_ref="origin/$base_ref"
+	base_ref="refs/remotes/origin/$base_ref"
 	pr_meta=$(gh pr view "$pr" --json number,title,body,author \
 		-q '"PR #\(.number) by \(.author.login): \(.title)\n\n\(.body)"')
 else
 	head_ref=${1:-HEAD}
-	base_ref=${2:-origin/$default_branch}
+	base_ref=${2:-refs/remotes/origin/$default_branch}
 fi
 # Untrusted, and placed inside <pr> tags: escaped so it can't close them.
 pr_meta=$(printf '%s' "$pr_meta" | sed 's/</\&lt;/g')
@@ -98,7 +98,10 @@ else
 			|| echo "warning: couldn't fetch origin/$default_branch; using the last fetched copy" >&2
 	fi
 	criteria_file="$work/criteria.md"
-	git show "origin/$default_branch:$criteria_path" > "$criteria_file" 2>/dev/null || {
+	# By the full ref: a short origin/<branch> resolves to a tag of that name
+	# before the remote branch (gitrevisions), so a pushed tag could swap in
+	# its own criteria.
+	git show "refs/remotes/origin/$default_branch:$criteria_path" > "$criteria_file" 2>/dev/null || {
 		echo "origin/$default_branch has no $criteria_path; set CLAUDE_REVIEW_PROMPT to use a local copy" >&2
 		exit 1
 	}

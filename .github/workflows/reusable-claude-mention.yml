@@ -176,10 +176,10 @@ jobs:
           # Once a PR has landed with a merge commit, its head is in the base
           # branch and the merge base is the head itself. The base the PR was
           # opened against still shows the change.
-          if git merge-base --is-ancestor "$head_sha" "origin/$base_ref"; then
+          if git merge-base --is-ancestor "$head_sha" "refs/remotes/origin/$base_ref"; then
             echo "base=$(jq -r .base.sha "$RUNNER_TEMP/pr.json")" >> "$GITHUB_OUTPUT"
           else
-            echo "base=origin/$base_ref" >> "$GITHUB_OUTPUT"
+            echo "base=refs/remotes/origin/$base_ref" >> "$GITHUB_OUTPUT"
           fi
 
           # The discussion, oldest first, each entry capped, keeping the most
