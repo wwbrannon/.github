@@ -74,14 +74,18 @@ have a `description` and `targetRules`, and say what an allowed finding looks
 like with `regexes` (tested against `regexTarget`: `secret`, the default,
 `match` or `line`) and/or `stopwords`. `paths` and `commits` are refused,
 since they would also hide a real secret added there later, and so is
-anything other than `[[allowlists]]` entries. As a backstop, no regex may
-match the empty string or any of a set of made-up credentials, and no
-stopword may be shorter than four characters or occur in one.
+anything other than `[[allowlists]]` entries. As a backstop, the pinned
+gitleaks scans a set of made-up credentials with the assembled config, and
+every one its default rules flag must still be flagged; this tests the
+regexes with gitleaks' own engine (Go's RE2), which reads some syntax, such as
+POSIX classes, differently from Python. A quicker first pass in Python names
+the entry at fault: no regex that matches the empty string or one of those
+credentials, and no stopword shorter than four characters or found in one.
 [`gitleaks_config.py`](.github/security/gitleaks_config.py) checks all this
 and assembles the config; to see what a repository's scan would find:
 
 ```sh
-python3 path/to/.github/security/gitleaks_config.py --out /tmp/gitleaks.toml \
+python3 path/to/.github/security/gitleaks_config.py --gitleaks gitleaks --out /tmp/gitleaks.toml \
   path/to/.github/security/gitleaks.toml .github/security/gitleaks-exceptions.toml
 gitleaks git --config /tmp/gitleaks.toml .
 ```

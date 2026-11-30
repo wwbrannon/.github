@@ -177,6 +177,35 @@ class WithGitleaks(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(self.scan(out, [line]), [])
 
+    def test_shared_config_passes_the_gitleaks_check(self):
+        self.assertEqual(gc.gitleaks_errors(SHARED_TEXT), [])
+
+    POSIX = '''
+        [[allowlists]]
+        description = "RE2 reads this as any alphanumeric secret; Python doesn't"
+        targetRules = ["generic-api-key"]
+        regexes = ['^[[:alnum:]]+$']
+    '''
+
+    def test_gitleaks_check_catches_what_python_reads_differently(self):
+        out, errors = assemble(self.POSIX)
+        self.assertEqual(errors, [], "Python's check now catches this; the test should find another case")
+        errors = gc.gitleaks_errors(out)
+        self.assertTrue(errors)
+        self.assertTrue(all("let gitleaks miss a made-up credential" in e for e in errors), errors)
+
+    def test_cli_runs_the_gitleaks_check(self):
+        exceptions = os.path.join(self.dir, "exceptions.toml")
+        with open(exceptions, "w") as f:
+            f.write(textwrap.dedent(self.POSIX))
+        script = ".github/security/gitleaks_config.py"
+        ok = subprocess.run([sys.executable, script, "--gitleaks", "gitleaks", SHARED], capture_output=True, text=True)
+        self.assertEqual((ok.returncode, ok.stdout), (0, SHARED_TEXT), ok.stdout)
+        bad = subprocess.run([sys.executable, script, "--gitleaks", "gitleaks", SHARED, exceptions, "x.toml"],
+                             capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("::error file=x.toml::the allowances let gitleaks miss", bad.stdout)
+
     def test_unknown_rule_fails_in_gitleaks(self):
         out, errors = assemble('''
             [[allowlists]]
@@ -187,6 +216,7 @@ class WithGitleaks(unittest.TestCase):
         self.assertEqual(errors, [])
         with self.assertRaises(AssertionError):
             self.scan(out, ["x"])
+        self.assertTrue(any("refused the assembled config" in e for e in gc.gitleaks_errors(out)))
 
 
 if __name__ == "__main__":

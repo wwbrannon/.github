@@ -74,7 +74,9 @@ jobs:
       # checkout may have neither file, the comments are ignored, and a PR
       # that adds an allowance is scanned without it: a new allowance is
       # reviewed and merged on its own, past this check, by someone who can
-      # bypass it. gitleaks_config.py says what an allowance may be.
+      # bypass it. gitleaks_config.py says what an allowance may be, and with
+      # --gitleaks has the pinned gitleaks check that the assembled config
+      # still flags a set of made-up credentials.
       #
       # fetch-depth 0 above fetched every branch, the default one among them.
       - name: Scan for secrets
@@ -101,8 +103,10 @@ jobs:
           if ! git diff --quiet "origin/$DEFAULT_BRANCH" HEAD -- "$exceptions"; then
             echo "::notice file=$exceptions::this change edits the secret scan's exceptions; the scan uses $DEFAULT_BRANCH's until it merges"
           fi
+          test "$(command -v gitleaks)" = "$RUNNER_TEMP/tools/gitleaks" \
+            || { echo "gitleaks isn't the pinned one: $(command -v gitleaks)" >&2; exit 1; }
           config="$RUNNER_TEMP/gitleaks.toml"
-          python3 .shared/.github/security/gitleaks_config.py --out "$config" "${args[@]}"
+          python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out "$config" "${args[@]}"
           gitleaks git --redact --verbose --log-opts=HEAD --ignore-gitleaks-allow --config "$config" .
 
   actionlint:

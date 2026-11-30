@@ -152,8 +152,8 @@ security = text[f"{WORKFLOWS}/reusable-security.yml"]
 scan = re.search(r"\n *gitleaks git (.*)", security)
 check("gitleaks runs with the assembled config, and ignores gitleaks:allow",
       scan is not None and '--config "$config"' in scan.group(1) and "--ignore-gitleaks-allow" in scan.group(1))
-check("the config is assembled from .shared/ and the default branch's exceptions",
-      "python3 .shared/.github/security/gitleaks_config.py --out \"$config\"" in security
+check("the config is assembled from .shared/ and the default branch's exceptions, and checked by gitleaks",
+      "python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out \"$config\"" in security
       and 'git show "origin/$DEFAULT_BRANCH:$exceptions"' in security
       and "exceptions=.github/security/gitleaks-exceptions.toml" in security)
 

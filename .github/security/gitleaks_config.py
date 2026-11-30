@@ -2,7 +2,7 @@
 """Assemble the secret scan's gitleaks config: the shared one, plus a
 repository's own exceptions.
 
-    gitleaks_config.py [--out FILE] SHARED [EXCEPTIONS [NAME]]
+    gitleaks_config.py [--out FILE] [--gitleaks PATH] SHARED [EXCEPTIONS [NAME]]
 
 SHARED is this repository's .github/security/gitleaks.toml, printed as is.
 EXCEPTIONS, if given, is the calling repository's
@@ -20,24 +20,35 @@ each of them:
   real secret added in that file or commit later, and so is `condition`, which
   only matters alongside them.
 
-and narrow: no regex may match the empty string, or any of a fixed set of
-made-up credentials in the part of a finding it is tested against, and no
-stopword may be shorter than four characters or occur in one of their secrets.
-That is a backstop against an allowance that would let everything through, not
-a proof that one is safe; the review it gets on the way to the default branch
-is.
+and narrow. With --gitleaks, gitleaks itself scans a fixed set of made-up
+credentials twice, with its default rules and with the assembled config, and
+every one the default rules flag must still be flagged: the regexes are
+tested by the engine that applies them, Go's RE2, which reads some syntax
+differently from Python's re (a POSIX class like [[:alnum:]] is one character
+class to RE2, and a class followed by literal "]"s to Python). The workflow
+always passes it. Before that, as a quicker first pass that can name the entry
+at fault, no regex may match the empty string or, read by Python, any of those
+credentials in the part of a finding it is tested against, and no stopword may
+be shorter than four characters or occur in one of their secrets. Both are a
+backstop against an allowance that would let everything through, not a proof
+that one is safe; the review it gets on the way to the default branch is.
 
 Anything else is an error, printed as a GitHub annotation, and the exit status
 is 1. The config goes to FILE, or to standard output; errors always go to
 standard output, where GitHub reads annotations, so the workflow passes --out.
 Standard library only, Python 3.11+ (tomllib).
 """
+import argparse
 import json
+import os
 import random
 import re
 import string
+import subprocess
 import sys
+import tempfile
 import tomllib
+import warnings
 
 ENTRY_KEYS = {"description", "targetRules", "regexTarget", "regexes", "stopwords"}
 REFUSED_KEYS = {
@@ -127,7 +138,9 @@ def check_entry(entry, where):
 
     for rx in regexes:
         try:
-            compiled = re.compile(rx)
+            with warnings.catch_warnings():  # e.g. FutureWarning on "[[": RE2 syntax Python reads differently
+                warnings.simplefilter("ignore")
+                compiled = re.compile(rx)
         except re.error as e:
             errors.append(f"{where}: regex {rx!r} doesn't compile: {e}")
             continue
@@ -192,23 +205,69 @@ def assemble(shared_text, exceptions_text=None, name="gitleaks-exceptions.toml")
     return out, []
 
 
+DEFAULT_CONFIG = "[extend]\nuseDefault = true\n"
+
+
+def gitleaks_errors(config_text, gitleaks="gitleaks"):
+    """The made-up credentials gitleaks flags with its default rules but not
+    with config_text, as messages; or why the scan couldn't run."""
+    lines = [c["line"] for c in CANARIES]
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "src")
+        os.mkdir(src)
+        with open(os.path.join(src, "canaries.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+        def scan(name, text):
+            config, report = os.path.join(tmp, f"{name}.toml"), os.path.join(tmp, f"{name}.json")
+            with open(config, "w", encoding="utf-8") as f:
+                f.write(text)
+            # --exit-code 0: findings are expected; any other failure is the config's
+            run = subprocess.run([gitleaks, "dir", "--no-banner", "--exit-code", "0", "--config", config,
+                                  "--report-format", "json", "--report-path", report, src],
+                                 capture_output=True, text=True)
+            if run.returncode != 0:
+                return None, run.stderr.strip()[-500:]
+            with open(report, encoding="utf-8") as f:
+                return {(r["StartLine"], r["RuleID"]) for r in json.load(f)}, None
+
+        default, why = scan("default", DEFAULT_CONFIG)
+        if default is None:
+            return [f"gitleaks failed with its default rules: {why}"]
+        if len(default) < len(lines) // 2:
+            return [f"gitleaks flags only {len(default)} of {len(lines)} made-up credentials with its "
+                    "default rules, too few for the check to mean anything; update canaries()"]
+        assembled, why = scan("assembled", config_text)
+        if assembled is None:
+            return [f"gitleaks refused the assembled config: {why}"]
+    return [f"the allowances let gitleaks miss a made-up credential: {rule} on line "
+            f"{n}, {lines[n - 1].strip()[:20]}..." for n, rule in sorted(default - assembled)]
+
+
 def main(argv):
-    out_path = None
-    if len(argv) > 2 and argv[1] == "--out":
-        out_path, argv = argv[2], argv[:1] + argv[3:]
-    if not 2 <= len(argv) <= 4:
-        print(__doc__.split("\n\n")[1], file=sys.stderr)
-        return 2
-    shared = open(argv[1], encoding="utf-8").read()
-    exceptions = open(argv[2], encoding="utf-8").read() if len(argv) > 2 else None
-    name = argv[3] if len(argv) > 3 else (argv[2] if len(argv) > 2 else "")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--out", help="write the config here (default: standard output)")
+    parser.add_argument("--gitleaks", help="check the config with this gitleaks binary")
+    parser.add_argument("shared")
+    parser.add_argument("exceptions", nargs="?")
+    parser.add_argument("name", nargs="?", help="the exceptions file's path in the repository, for messages")
+    args = parser.parse_args(argv[1:])
+    with open(args.shared, encoding="utf-8") as f:
+        shared = f.read()
+    exceptions = None
+    if args.exceptions:
+        with open(args.exceptions, encoding="utf-8") as f:
+            exceptions = f.read()
+    name = args.name or args.exceptions or ""
     out, errors = assemble(shared, exceptions, name)
+    if not errors and args.gitleaks:
+        errors = gitleaks_errors(out, args.gitleaks)
     for e in errors:
         print(f"::error file={name}::{e}" if name else f"::error::{e}")
     if errors:
         return 1
-    if out_path:
-        with open(out_path, "w", encoding="utf-8") as f:
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
             f.write(out)
     else:
         sys.stdout.write(out)
