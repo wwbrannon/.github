@@ -78,7 +78,11 @@ jobs:
       # --gitleaks has the pinned gitleaks check that the assembled config
       # still flags a set of made-up credentials.
       #
-      # fetch-depth 0 above fetched every branch, the default one among them.
+      # fetch-depth 0 above fetched every branch, the default one among them,
+      # and every tag. The default branch is resolved once, by its full ref, to
+      # a commit: a short name like origin/main would resolve to a TAG called
+      # origin/main before the remote branch (gitrevisions), and anyone who
+      # can push a tag could have the scan read their own exceptions.
       - name: Scan for secrets
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -89,18 +93,19 @@ jobs:
               exit 1
             fi
           done
-          if [ -z "$DEFAULT_BRANCH" ] || ! git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH" >/dev/null; then
+          if [ -z "$DEFAULT_BRANCH" ] \
+            || ! base=$(git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}"); then
             echo "::error::can't find the default branch ('$DEFAULT_BRANCH'), where the scan's exceptions are read from"
             exit 1
           fi
           exceptions=.github/security/gitleaks-exceptions.toml
           args=(.shared/.github/security/gitleaks.toml)
-          if git cat-file -e "origin/$DEFAULT_BRANCH:$exceptions" 2>/dev/null; then
-            git show "origin/$DEFAULT_BRANCH:$exceptions" > "$RUNNER_TEMP/gitleaks-exceptions.toml"
+          if git cat-file -e "$base:$exceptions" 2>/dev/null; then
+            git show "$base:$exceptions" > "$RUNNER_TEMP/gitleaks-exceptions.toml"
             args+=("$RUNNER_TEMP/gitleaks-exceptions.toml" "$exceptions")
-            echo "exceptions: $exceptions from $DEFAULT_BRANCH"
+            echo "exceptions: $exceptions from $DEFAULT_BRANCH at $base"
           fi
-          if ! git diff --quiet "origin/$DEFAULT_BRANCH" HEAD -- "$exceptions"; then
+          if ! git diff --quiet "$base" HEAD -- "$exceptions"; then
             echo "::notice file=$exceptions::this change edits the secret scan's exceptions; the scan uses $DEFAULT_BRANCH's until it merges"
           fi
           test "$(command -v gitleaks)" = "$RUNNER_TEMP/tools/gitleaks" \

@@ -155,7 +155,11 @@ check("gitleaks runs with the assembled config, and ignores gitleaks:allow",
 check("the config is assembled from .shared/ and the default branch's exceptions, and checked by gitleaks",
       "python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out \"$config\"" in security
       and "args=(.shared/.github/security/gitleaks.toml)" in security
-      and 'git show "origin/$DEFAULT_BRANCH:$exceptions"' in security
+      and 'base=$(git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")' in security
+      and 'git show "$base:$exceptions"' in security
+      # a short name resolves to a tag called origin/<branch> before the branch
+      and not re.search(r'(?<![/\w])origin/\$\{?DEFAULT_BRANCH', security.replace(
+          '"refs/remotes/origin/$DEFAULT_BRANCH', ""))
       and "exceptions=.github/security/gitleaks-exceptions.toml" in security)
 
 print(f"\n  {len(action_files) + len(workflow_files)} files, {failed} failed")
