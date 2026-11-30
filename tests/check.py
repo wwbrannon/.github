@@ -154,6 +154,7 @@ check("gitleaks runs with the assembled config, and ignores gitleaks:allow",
       scan is not None and '--config "$config"' in scan.group(1) and "--ignore-gitleaks-allow" in scan.group(1))
 check("the config is assembled from .shared/ and the default branch's exceptions, and checked by gitleaks",
       "python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out \"$config\"" in security
+      and "args=(.shared/.github/security/gitleaks.toml)" in security
       and 'git show "origin/$DEFAULT_BRANCH:$exceptions"' in security
       and "exceptions=.github/security/gitleaks-exceptions.toml" in security)
 
