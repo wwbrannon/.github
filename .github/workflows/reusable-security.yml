@@ -74,15 +74,17 @@ jobs:
       # it. Never the change under review's: gitleaks would otherwise take a
       # .gitleaks.toml or .gitleaksignore from the checkout, and honour inline
       # `gitleaks:allow` comments, so a PR could exempt its own secret. So the
-      # checkout may have neither file, the comments are ignored, and a PR
-      # that adds an allowance is scanned without it: a new allowance is
-      # reviewed and merged on its own, past this check, by someone who can
-      # bypass it. gitleaks_config.py says what an allowance may be, and with
-      # --gitleaks has the pinned gitleaks check that the assembled config
-      # still flags a set of made-up credentials. A change to the file is
-      # checked the same way, though not used, so that what is merged past
-      # the scan is at least a valid allowance, not one that breaks every
-      # later scan.
+      # checkout may have neither file, the comments are ignored, and a
+      # change to the allowances is scanned without them -- and FAILS, even
+      # with nothing for them to allow, so that every allowance, one written
+      # ahead of the secret it would hide included, reaches the default branch
+      # only by someone who can bypass this check, on purpose.
+      # Deleting the file only tightens the scan, so it passes.
+      # gitleaks_config.py says what an allowance may be, and with --gitleaks
+      # has the pinned gitleaks check that the assembled config still flags a
+      # set of made-up credentials. A changed copy is checked the same way
+      # first, though not used, so that what is merged past the scan is at
+      # least a valid allowance, not one that breaks every later scan.
       #
       # fetch-depth 0 above fetched every branch, the default one among them,
       # and every tag. The default branch is resolved once, by its full ref, to
@@ -113,17 +115,24 @@ jobs:
           fi
           test "$(command -v gitleaks)" = "$RUNNER_TEMP/tools/gitleaks" \
             || { echo "gitleaks isn't the pinned one: $(command -v gitleaks)" >&2; exit 1; }
+          changed=
           if ! git diff --quiet "$base" HEAD -- "$exceptions"; then
-            echo "::notice file=$exceptions::this change edits the secret scan's exceptions; the scan uses $DEFAULT_BRANCH's until it merges"
             if git cat-file -e "HEAD:$exceptions" 2>/dev/null; then
               git show "HEAD:$exceptions" > "$RUNNER_TEMP/gitleaks-exceptions-changed.toml"
               python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out /dev/null \
                 .shared/.github/security/gitleaks.toml "$RUNNER_TEMP/gitleaks-exceptions-changed.toml" "$exceptions"
+              changed=1
+            else
+              echo "::notice file=$exceptions::this change deletes the secret scan's exceptions"
             fi
           fi
           config="$RUNNER_TEMP/gitleaks.toml"
           python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out "$config" "${args[@]}"
           gitleaks git --redact --verbose --log-opts=HEAD --ignore-gitleaks-allow --config "$config" .
+          if [ -n "$changed" ]; then
+            echo "::error file=$exceptions::this change edits the secret scan's allowances, which is checked and valid but takes effect only once someone who can bypass this check merges it; the scan above used $DEFAULT_BRANCH's"
+            exit 1
+          fi
 
   actionlint:
     runs-on: ubuntu-latest

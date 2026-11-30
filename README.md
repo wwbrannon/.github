@@ -67,11 +67,13 @@ regexes = ['''^keyoxide\.org:[A-Za-z0-9]+$''']
 ```
 
 The file is read from the **default branch**, never from the pull request, so
-a change can't allow its own secret: a pull request that adds an allowance is
-scanned without it, fails, and is merged past the check by someone who can
-bypass it, a deliberate act with the allowance in its diff. The pull
-request's copy is still checked, as below, so what is merged that way is a
-valid allowance. Each entry must
+a change can't allow its own secret. And a pull request that changes the file
+fails the check, whether or not it has anything for the allowance to allow, so
+an allowance reaches the default branch only by someone who can bypass the
+check merging it, a deliberate act with the allowance in its diff; that
+includes one written ahead of the secret it would hide. Deleting the file only
+tightens the scan, so that passes. The pull request's copy is still checked,
+as below, so what is merged that way is a valid allowance. Each entry must
 have a `description` and `targetRules`, and say what an allowed finding looks
 like with `regexes` (tested against `regexTarget`: `secret`, the default,
 `match` or `line`) and/or `stopwords`. `paths` and `commits` are refused,

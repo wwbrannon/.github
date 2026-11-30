@@ -154,12 +154,14 @@ security = text[f"{WORKFLOWS}/reusable-security.yml"]
 scan = re.search(r"\n *gitleaks git (.*)", security)
 check("gitleaks runs with the assembled config, and ignores gitleaks:allow",
       scan is not None and '--config "$config"' in scan.group(1) and "--ignore-gitleaks-allow" in scan.group(1))
-check("the config is assembled from .shared/ and the default branch's exceptions, and checked by gitleaks",
+check("the config is assembled from .shared/ and the default branch's exceptions, checked by gitleaks, "
+      "and a change to them fails",
       "python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out \"$config\"" in security
       and "args=(.shared/.github/security/gitleaks.toml)" in security
       and 'base=$(git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")' in security
       and 'git show "$base:$exceptions"' in security
       and 'git show "HEAD:$exceptions"' in security  # a change to them is checked, not used
+      and re.search(r'if \[ -n "\$changed" \]; then\n.*::error file=\$exceptions::.*\n\s+exit 1\n', security) is not None
       # a short name resolves to a tag called origin/<branch> before the branch
       and not re.search(r'(?<![/\w])origin/\$\{?DEFAULT_BRANCH', security.replace(
           '"refs/remotes/origin/$DEFAULT_BRANCH', ""))
@@ -169,8 +171,9 @@ short = []
 for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:
     for n, line in code_lines(text[f] if f in text else open(f).read()):
         rest = re.sub(r"refs/(remotes|heads)/origin/", "", line)
-        message = re.search(r"\becho\b", rest) and not re.search(r'>>\s*"?\$\{?GITHUB_(OUTPUT|ENV)', rest)
-        if re.search(r"(?<![\w/])origin/(\$|\$\{)", rest) and not message:  # a ref, not a message about one
+        if not re.search(r'>>\s*"?\$\{?GITHUB_(OUTPUT|ENV)', rest):  # an echo there sets a ref; elsewhere
+            rest = re.sub(r"""\becho\s+("(?:[^"\\]|\\.)*"|'[^']*')""", "echo", rest)  # it's a message
+        if re.search(r"(?<![\w/])origin/(\$|\$\{)", rest):
             short.append(f"{f}:{n}")
 check("branches are named by full ref, never a short origin/<branch> a tag can shadow",
       not short, "; ".join(short))
