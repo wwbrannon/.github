@@ -159,6 +159,7 @@ check("the config is assembled from .shared/ and the default branch's exceptions
       and "args=(.shared/.github/security/gitleaks.toml)" in security
       and 'base=$(git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")' in security
       and 'git show "$base:$exceptions"' in security
+      and 'git show "HEAD:$exceptions"' in security  # a change to them is checked, not used
       # a short name resolves to a tag called origin/<branch> before the branch
       and not re.search(r'(?<![/\w])origin/\$\{?DEFAULT_BRANCH', security.replace(
           '"refs/remotes/origin/$DEFAULT_BRANCH', ""))
@@ -168,7 +169,8 @@ short = []
 for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:
     for n, line in code_lines(text[f] if f in text else open(f).read()):
         rest = re.sub(r"refs/(remotes|heads)/origin/", "", line)
-        if re.search(r"(?<![\w/])origin/(\$|\$\{)", rest) and not re.search(r"\becho\b", rest.split(">>")[0]):
+        message = re.search(r"\becho\b", rest) and not re.search(r'>>\s*"?\$\{?GITHUB_(OUTPUT|ENV)', rest)
+        if re.search(r"(?<![\w/])origin/(\$|\$\{)", rest) and not message:  # a ref, not a message about one
             short.append(f"{f}:{n}")
 check("branches are named by full ref, never a short origin/<branch> a tag can shadow",
       not short, "; ".join(short))
