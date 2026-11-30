@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Tests for .github/security/gitleaks_config.py and the shared gitleaks config.
+
+    python3 tests/gitleaks_config_test.py      # from the repository root
+
+With gitleaks on PATH (CI installs the pinned one), also scans made-up files
+with it: the shared allowances must clear the false positives they were
+written for, which the default rules do flag, and none of the made-up
+credentials, and an assembled config must load. Without it, those tests are
+skipped.
+
+Test data that looks like a finding is built by concatenation, split between
+the separator and the value, so that this file doesn't trip the secret scan of
+this repository.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import tomllib
+import unittest
+
+sys.dont_write_bytecode = True  # no __pycache__ next to the script
+SHARED = ".github/security/gitleaks.toml"
+spec = importlib.util.spec_from_file_location("gitleaks_config", ".github/security/gitleaks_config.py")
+gc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gc)
+SHARED_TEXT = open(SHARED, encoding="utf-8").read()
+
+# What the shared allowances are for, as they appear in real files.
+FALSE_POSITIVES = [
+    "  - tokenizers" + "=0.15.2=py310h320607d_0",
+    "  - aws-c-auth" + "=0.7.16=haed3651_8",
+    "  - tiktoken" + "=0.8.0=py310h6e8e937_1",
+    "        'bibkey': " + "'brownIfYouRise2022',",
+    "bibkey=" + "sahaWhyDontPoliticians2023 ",
+]
+
+
+def assemble(exceptions):
+    return gc.assemble(SHARED_TEXT, textwrap.dedent(exceptions), "x.toml")
+
+
+def entry(**fields):
+    base = {"description": "d", "targetRules": ["generic-api-key"], "regexes": ["^foo=bar$"]}
+    base.update(fields)
+    return {k: v for k, v in base.items() if v is not None}
+
+
+class Checks(unittest.TestCase):
+    def errors(self, e):
+        return gc.check_entry(e, "e")
+
+    def test_shared_config_parses_and_passes_its_own_checks(self):
+        doc = tomllib.loads(SHARED_TEXT)
+        self.assertTrue(doc["extend"]["useDefault"])
+        self.assertTrue(doc["allowlists"])
+        for i, e in enumerate(doc["allowlists"]):
+            self.assertEqual(self.errors(e), [], f"shared allowance #{i + 1}")
+
+    def test_no_exceptions_is_the_shared_config(self):
+        self.assertEqual(gc.assemble(SHARED_TEXT), (SHARED_TEXT, []))
+
+    def test_a_good_entry_is_appended(self):
+        out, errors = assemble('''
+            [[allowlists]]
+            description = "keyoxide proofs in a dataset"
+            targetRules = ["generic-api-key"]
+            regexTarget = "match"
+            regexes = ['^keyoxide\\.org:[A-Za-z0-9]+$', "^a\\"b$"]
+            stopwords = ["keyoxide"]
+        ''')
+        self.assertEqual(errors, [])
+        doc = tomllib.loads(out)
+        self.assertEqual(doc["allowlists"][-1]["regexes"], [r"^keyoxide\.org:[A-Za-z0-9]+$", '^a"b$'])
+        self.assertEqual(doc["allowlists"][-1]["stopwords"], ["keyoxide"])
+        self.assertEqual(len(doc["allowlists"]), len(tomllib.loads(SHARED_TEXT)["allowlists"]) + 1)
+
+    def test_only_allowlists_at_the_top(self):
+        for text in ('[extend]\nuseDefault = false\n',
+                     '[[rules]]\nid = "x"\nregex = "y"\n',
+                     '[allowlist]\nregexes = ["y"]\n',
+                     'title = "mine"\n'):
+            out, errors = gc.assemble(SHARED_TEXT, text, "x.toml")
+            self.assertIsNone(out, text)
+            self.assertTrue(any("only [[allowlists]]" in e for e in errors), (text, errors))
+        out, errors = gc.assemble(SHARED_TEXT, 'allowlists = "no"\n', "x.toml")
+        self.assertIsNone(out)
+
+    def test_where_is_refused(self):
+        for key, value in (("paths", ["data/.*"]), ("commits", ["abc123"]), ("condition", "AND")):
+            errors = self.errors(entry(**{key: value}))
+            self.assertTrue(any(f"`{key}` isn't allowed" in e for e in errors), errors)
+
+    def test_required_fields(self):
+        self.assertTrue(self.errors(entry(description=None)))
+        self.assertTrue(self.errors(entry(description="  ")))
+        self.assertTrue(self.errors(entry(targetRules=None)))
+        self.assertTrue(self.errors(entry(targetRules=[])))
+        self.assertTrue(self.errors(entry(regexes=None)))
+        self.assertTrue(self.errors(entry(regexes=[""])))
+        self.assertTrue(self.errors(entry(regexTarget="file")))
+        self.assertTrue(self.errors(entry(unknown=1)))
+        self.assertTrue(self.errors("not a table"))
+
+    def test_broad_regexes_are_refused(self):
+        for rx in (".*", ".", "x|", "^", "[A-Za-z0-9]{20,}"):
+            for target in gc.TARGETS:
+                self.assertTrue(self.errors(entry(regexes=[rx], regexTarget=target)), (rx, target))
+        for rx in ("(?i)key", "secret"):  # the name of a credential, not its value
+            for target in ("match", "line"):
+                self.assertTrue(self.errors(entry(regexes=[rx], regexTarget=target)), (rx, target))
+        self.assertTrue(self.errors(entry(regexes=["("])))  # doesn't compile
+
+    def test_broad_stopwords_are_refused(self):
+        self.assertTrue(self.errors(entry(regexes=None, stopwords=["abc"])))
+        self.assertEqual(self.errors(entry(regexes=None, stopwords=["keyoxide"])), [])
+
+    def test_control_characters_are_refused(self):
+        self.assertTrue(self.errors(entry(regexes=["^a\x00b$"])))
+        self.assertTrue(self.errors(entry(description="a\x7fb")))
+
+    def test_annotations_are_escaped(self):
+        out, errors = gc.assemble(SHARED_TEXT, '[[allowlists]]\n"a\\n::warning::x" = 1\n', "x.toml")
+        self.assertIsNone(out)
+        lines = [gc.annotation(e, "x.toml") for e in errors]
+        self.assertTrue(all("\n" not in a and a.startswith("::error file=x.toml::") for a in lines), lines)
+        self.assertTrue(any("a%0A::warning::x" in a for a in lines), lines)
+        self.assertEqual(gc.annotation("100% done\r\n", "a:b,c"), "::error file=a%3Ab%2Cc::100%25 done%0D%0A")
+
+    def test_canaries_are_stable(self):
+        self.assertEqual(gc.CANARIES, list(gc.canaries()))
+        self.assertGreater(len(gc.CANARIES), 20)
+
+
+@unittest.skipUnless(shutil.which("gitleaks"), "gitleaks isn't on PATH")
+class WithGitleaks(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def scan(self, config_text, lines):
+        """The findings gitleaks reports for a file of these lines."""
+        src = os.path.join(self.dir, "src")
+        os.makedirs(src, exist_ok=True)
+        with open(os.path.join(src, "file.txt"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+        config, report = os.path.join(self.dir, "config.toml"), os.path.join(self.dir, "report.json")
+        with open(config, "w") as f:
+            f.write(config_text)
+        run = subprocess.run(["gitleaks", "dir", "--no-banner", "--exit-code", "0", "--config", config,
+                              "--report-format", "json", "--report-path", report, src],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)  # 0 with --exit-code 0, unless the config is bad
+        with open(report) as f:
+            return json.load(f)
+
+    DEFAULT = "[extend]\nuseDefault = true\n"
+
+    def test_shared_allowances_clear_their_false_positives(self):
+        self.assertEqual(len(self.scan(self.DEFAULT, FALSE_POSITIVES)), len(FALSE_POSITIVES),
+                         "the default rules no longer flag these, so the test proves nothing")
+        self.assertEqual(self.scan(SHARED_TEXT, FALSE_POSITIVES), [])
+
+    def test_shared_allowances_hide_no_credential(self):
+        lines = [c["line"] for c in gc.CANARIES]
+        found = {(f["StartLine"], f["RuleID"]) for f in self.scan(self.DEFAULT, lines)}
+        self.assertGreater(len(found), len(lines) // 2)
+        self.assertEqual({(f["StartLine"], f["RuleID"]) for f in self.scan(SHARED_TEXT, lines)}, found)
+
+    def test_assembled_config_loads_and_applies(self):
+        line = "proof: keyoxide.org:" + "Zq3Xh8Lw2Pv9Tn4Rk7Ym"
+        self.assertTrue(self.scan(self.DEFAULT, [line]))
+        out, errors = assemble('''
+            [[allowlists]]
+            description = "keyoxide proofs"
+            targetRules = ["generic-api-key"]
+            regexTarget = "match"
+            regexes = ['keyoxide\\.org:[A-Za-z0-9]+$']
+        ''')
+        self.assertEqual(errors, [])
+        self.assertEqual(self.scan(out, [line]), [])
+
+    def test_shared_config_passes_the_gitleaks_check(self):
+        self.assertEqual(gc.gitleaks_errors(SHARED_TEXT), [])
+
+    POSIX = '''
+        [[allowlists]]
+        description = "RE2 reads this as any alphanumeric secret; Python doesn't"
+        targetRules = ["generic-api-key"]
+        regexes = ['^[[:alnum:]]+$']
+    '''
+
+    def test_gitleaks_check_catches_what_python_reads_differently(self):
+        out, errors = assemble(self.POSIX)
+        self.assertEqual(errors, [], "Python's check now catches this; the test should find another case")
+        errors = gc.gitleaks_errors(out)
+        self.assertTrue(errors)
+        self.assertTrue(all("let gitleaks miss a made-up credential" in e for e in errors), errors)
+
+    def test_cli_runs_the_gitleaks_check(self):
+        exceptions = os.path.join(self.dir, "exceptions.toml")
+        with open(exceptions, "w") as f:
+            f.write(textwrap.dedent(self.POSIX))
+        script = ".github/security/gitleaks_config.py"
+        ok = subprocess.run([sys.executable, script, "--gitleaks", "gitleaks", SHARED], capture_output=True, text=True)
+        self.assertEqual((ok.returncode, ok.stdout), (0, SHARED_TEXT), ok.stdout)
+        bad = subprocess.run([sys.executable, script, "--gitleaks", "gitleaks", SHARED, exceptions, "x.toml"],
+                             capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("::error file=x.toml::the allowances let gitleaks miss", bad.stdout)
+
+    def test_a_rule_no_canary_triggers_is_refused(self):
+        out, errors = assemble('''
+            [[allowlists]]
+            description = "would allow every private key"
+            targetRules = ["private-key"]
+            regexTarget = "match"
+            regexes = ['-----BEGIN']
+        ''')
+        self.assertEqual(errors, [], "Python's check alone accepts this")
+        errors = gc.gitleaks_errors(out)
+        self.assertTrue(any("no made-up credential triggers rule 'private-key'" in e for e in errors), errors)
+
+    def test_unknown_rule_fails_in_gitleaks(self):
+        out, errors = assemble('''
+            [[allowlists]]
+            description = "d"
+            targetRules = ["no-such-rule"]
+            regexes = ['^foo$']
+        ''')
+        self.assertEqual(errors, [])
+        with self.assertRaises(AssertionError):
+            self.scan(out, ["x"])
+        self.assertTrue(any("refused the assembled config" in e for e in gc.gitleaks_errors(out)))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

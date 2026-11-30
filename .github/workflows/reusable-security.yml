@@ -26,6 +26,9 @@ permissions:
 jobs:
   gitleaks:
     runs-on: ubuntu-latest
+    # The whole history scans in seconds; this bounds a pathological regex
+    # in a pull request's exceptions, which Python's re checks by backtracking.
+    timeout-minutes: 10
     steps:
       # Full history, and all of it scanned: a secret committed and then
       # deleted is still in the repository for anyone who clones it. The whole
@@ -65,11 +68,39 @@ jobs:
       - uses: ./.shared/.github/actions/install-tools
         with:
           tools: gitleaks
-      # Default rules, no exemptions. gitleaks would otherwise take a
+      # The default rules, the shared allowances in this repository's
+      # .github/security/gitleaks.toml, and the caller's own allowances in its
+      # .github/security/gitleaks-exceptions.toml, as its DEFAULT BRANCH has
+      # it. Never the change under review's: gitleaks would otherwise take a
       # .gitleaks.toml or .gitleaksignore from the checkout, and honour inline
-      # `gitleaks:allow` comments, so a PR could exempt its own secret. A
-      # false positive gets fixed in the history instead.
+      # `gitleaks:allow` comments, so a PR could exempt its own secret. So the
+      # checkout may have neither file, the comments are ignored, and a
+      # change to the allowances is scanned without them -- and FAILS, even
+      # with nothing for them to allow, so that every allowance, one written
+      # ahead of the secret it would hide included, reaches the default branch
+      # only by someone who can bypass this check, on purpose.
+      # Deleting the file only tightens the scan, so it passes. "A change" is
+      # what the change itself does to the file, against its own base -- on a
+      # pull request the merge commit's first parent, in a merge queue the
+      # group's base -- not against the default branch's tip, which may have
+      # moved on or be another branch altogether. A push has no merge to
+      # gate, and a push straight to a protected branch is a bypass already.
+      # gitleaks_config.py says what an allowance may be, and with --gitleaks
+      # has the pinned gitleaks check that the assembled config still flags a
+      # set of made-up credentials. A changed copy is checked the same way
+      # first, though not used, so that what is merged past the scan is at
+      # least a valid allowance, not one that breaks every later scan.
+      #
+      # fetch-depth 0 above fetched every branch, the default one among them,
+      # and every tag. The default branch is resolved once, by its full ref, to
+      # a commit: a short name like origin/main would resolve to a TAG called
+      # origin/main before the remote branch (gitrevisions), and anyone who
+      # can push a tag could have the scan read their own exceptions.
       - name: Scan for secrets
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_NAME: ${{ github.event_name }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           for f in .gitleaks.toml .gitleaksignore; do
             if [ -e "$f" ]; then
@@ -77,7 +108,43 @@ jobs:
               exit 1
             fi
           done
-          gitleaks git --redact --verbose --log-opts=HEAD --ignore-gitleaks-allow .
+          if [ -z "$DEFAULT_BRANCH" ] \
+            || ! base=$(git rev-parse -q --verify "refs/remotes/origin/$DEFAULT_BRANCH^{commit}"); then
+            echo "::error::can't find the default branch ('$DEFAULT_BRANCH'), where the scan's exceptions are read from"
+            exit 1
+          fi
+          exceptions=.github/security/gitleaks-exceptions.toml
+          args=(.shared/.github/security/gitleaks.toml)
+          if git cat-file -e "$base:$exceptions" 2>/dev/null; then
+            git show "$base:$exceptions" > "$RUNNER_TEMP/gitleaks-exceptions.toml"
+            args+=("$RUNNER_TEMP/gitleaks-exceptions.toml" "$exceptions")
+            echo "exceptions: $exceptions from $DEFAULT_BRANCH at $base"
+          fi
+          test "$(command -v gitleaks)" = "$RUNNER_TEMP/tools/gitleaks" \
+            || { echo "gitleaks isn't the pinned one: $(command -v gitleaks)" >&2; exit 1; }
+          case $EVENT_NAME in
+            pull_request) change_base=$(git rev-parse -q --verify "HEAD^1^{commit}") ;;
+            merge_group) change_base=$(git rev-parse -q --verify "$MERGE_GROUP_BASE^{commit}") ;;
+            *) change_base=HEAD ;;
+          esac
+          changed=
+          if ! git diff --quiet "$change_base" HEAD -- "$exceptions"; then
+            if git cat-file -e "HEAD:$exceptions" 2>/dev/null; then
+              git show "HEAD:$exceptions" > "$RUNNER_TEMP/gitleaks-exceptions-changed.toml"
+              python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out /dev/null \
+                .shared/.github/security/gitleaks.toml "$RUNNER_TEMP/gitleaks-exceptions-changed.toml" "$exceptions"
+              changed=1
+            else
+              echo "::notice file=$exceptions::this change deletes the secret scan's exceptions"
+            fi
+          fi
+          config="$RUNNER_TEMP/gitleaks.toml"
+          python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out "$config" "${args[@]}"
+          gitleaks git --redact --verbose --log-opts=HEAD --ignore-gitleaks-allow --config "$config" .
+          if [ -n "$changed" ]; then
+            echo "::error file=$exceptions::this change edits the secret scan's allowances, which is checked and valid but takes effect only once someone who can bypass this check merges it; the scan above used $DEFAULT_BRANCH's"
+            exit 1
+          fi
 
   actionlint:
     runs-on: ubuntu-latest

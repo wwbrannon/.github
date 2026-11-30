@@ -25,8 +25,15 @@ jobs:
         run: python3 tests/check.py
       # actionlint (in the security job) shellchecks the workflows' run:
       # blocks; this covers the scripts the actions run, with the same pin.
+      # gitleaks is the security workflow's pin too, so that the config tests
+      # scan with the gitleaks callers get rather than skip.
       - uses: ./.github/actions/install-tools
         with:
-          tools: shellcheck
+          tools: shellcheck gitleaks
       - name: shellcheck the action scripts
         run: shellcheck .github/actions/*/*.sh
+      - name: Test the secret scan's config
+        run: |
+          test "$(command -v gitleaks)" = "$RUNNER_TEMP/tools/gitleaks" \
+            || { echo "gitleaks isn't the pinned one: $(command -v gitleaks)" >&2; exit 1; }
+          python3 tests/gitleaks_config_test.py

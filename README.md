@@ -17,7 +17,7 @@ there, so that one SHA fixes the workflow and every action it uses together.
 
 | Workflow | Does |
 |---|---|
-| `reusable-security.yml` | gitleaks over the whole history, and actionlint with shellcheck over every `run:` block. Both use shared rules with no exemptions from the checkout, so a pull request can't switch off the check that gates it: a `.gitleaks.toml`, `.gitleaksignore`, `.github/actionlint.y*ml` or `.shellcheckrc` fails the job |
+| `reusable-security.yml` | gitleaks over the whole history, and actionlint with shellcheck over every `run:` block. Both use shared rules and take no config from the checkout, so a pull request can't switch off the check that gates it: a `.gitleaks.toml`, `.gitleaksignore`, `.github/actionlint.y*ml` or `.shellcheckrc` fails the job. A repository's own secret-scan allowances are read from its default branch ([below](#allowing-a-false-positive)) |
 | `reusable-claude-review.yml` | reviews each pull request with headless, read-only Claude Code and posts a pull request review, findings inline where the diff allows |
 | `reusable-claude-mention.yml` | answers `@claude` in a pull request's discussion, from someone with write access, with the same read-only tools |
 
@@ -46,6 +46,54 @@ can't have its own actionlint config:
     uses: wwbrannon/.github/.github/workflows/reusable-security.yml@<sha> # <tag>
     with:
       runner-labels: gpu ubuntu-latest-8-cores
+```
+
+#### Allowing a false positive
+
+A real secret in the history is removed from it, by rewriting it, after the
+secret is revoked. Anything else gitleaks flags can be allowed, by what the
+finding looks like. gitleaks runs with its default rules plus the shared
+allowances in [`.github/security/gitleaks.toml`](.github/security/gitleaks.toml)
+(conda build strings, BibTeX citation keys), and a repository adds its own in
+`.github/security/gitleaks-exceptions.toml`:
+
+```toml
+# .github/security/gitleaks-exceptions.toml
+[[allowlists]]
+description = "Keyoxide identity proofs in the Stack Exchange profiles dataset"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''^keyoxide\.org:[A-Za-z0-9]+$''']
+```
+
+The file is read from the **default branch**, never from the pull request, so
+a change can't allow its own secret. And a pull request that changes the file
+fails the check, whether or not it has anything for the allowance to allow, so
+an allowance reaches the default branch only by someone who can bypass the
+check merging it, a deliberate act with the allowance in its diff; that
+includes one written ahead of the secret it would hide. Deleting the file only
+tightens the scan, so that passes. The pull request's copy is still checked,
+as below, so what is merged that way is a valid allowance. Each entry must
+have a `description` and `targetRules`, and say what an allowed finding looks
+like with `regexes` (tested against `regexTarget`: `secret`, the default,
+`match` or `line`) and/or `stopwords`. `paths` and `commits` are refused,
+since they would also hide a real secret added there later, and so is
+anything other than `[[allowlists]]` entries. As a backstop, the pinned
+gitleaks scans a set of made-up credentials with the assembled config, and
+every one its default rules flag must still be flagged, and an allowance
+may target only rules that flag at least one of them, the rules the backstop
+can test; this tests the
+regexes with gitleaks' own engine (Go's RE2), which reads some syntax, such as
+POSIX classes, differently from Python. A quicker first pass in Python names
+the entry at fault: no regex that matches the empty string or one of those
+credentials, and no stopword shorter than four characters or found in one.
+[`gitleaks_config.py`](.github/security/gitleaks_config.py) checks all this
+and assembles the config; to see what a repository's scan would find:
+
+```sh
+python3 path/to/.github/security/gitleaks_config.py --gitleaks gitleaks --out /tmp/gitleaks.toml \
+  path/to/.github/security/gitleaks.toml .github/security/gitleaks-exceptions.toml
+gitleaks git --redact --log-opts=HEAD --ignore-gitleaks-allow --config /tmp/gitleaks.toml .
 ```
 
 ### Claude review and mentions
@@ -142,7 +190,8 @@ review: `bash path/to/.github/actions/claude-review/claude-review.sh --pr 42`.
 
 - **`ci.yml`** runs the security workflow on this repository as a local call,
   so a pull request that changes it is tested by its own change, along with
-  `tests/check.py` and shellcheck. `check`, `security / gitleaks` and
+  `tests/check.py`, `tests/gitleaks_config_test.py` (with the pinned gitleaks)
+  and shellcheck. `check`, `security / gitleaks` and
   `security / actionlint` are required to merge.
 - **`claude-review.yml` and `claude-mention.yml`** call this repository's own
   reusable workflows **at `@main`**. A local call would run the review engine
@@ -163,5 +212,9 @@ Then tag a release and move callers to its SHA. A caller's own Dependabot
 follows the tags.
 
 `python3 tests/check.py` checks the rules above: pins in one place,
-third-party actions pinned by SHA, no `uses: ./` between actions, and reusable
-workflows that run their actions only from their own checkout.
+third-party actions pinned by SHA, no `uses: ./` between actions, reusable
+workflows that run their actions only from their own checkout, and a secret
+scan that takes its config from the shared file and the default branch.
+`python3 tests/gitleaks_config_test.py` tests the config: what an allowance
+may be, and, with gitleaks on PATH, that the shared allowances clear what they
+were written for and none of a set of made-up credentials.
