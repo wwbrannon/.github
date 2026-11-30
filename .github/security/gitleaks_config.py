@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Assemble the secret scan's gitleaks config: the shared one, plus a
+repository's own exceptions.
+
+    gitleaks_config.py [--out FILE] SHARED [EXCEPTIONS [NAME]]
+
+SHARED is this repository's .github/security/gitleaks.toml, printed as is.
+EXCEPTIONS, if given, is the calling repository's
+.github/security/gitleaks-exceptions.toml as its default branch has it (the
+workflow reads it from there, never from the change under review), and NAME is
+that path, for messages. It may hold [[allowlists]] entries and nothing else,
+each of them:
+
+- explained: a non-empty `description`;
+- scoped: a non-empty `targetRules`, the rule IDs it applies to (gitleaks
+  refuses an ID it doesn't know);
+- about what a finding looks like, not where it is: `regexes` and/or
+  `stopwords`, with an optional `regexTarget` ("secret", the default, "match"
+  or "line"). `paths` and `commits` are refused, since they would also hide a
+  real secret added in that file or commit later, and so is `condition`, which
+  only matters alongside them.
+
+and narrow: no regex may match the empty string, or any of a fixed set of
+made-up credentials in the part of a finding it is tested against, and no
+stopword may be shorter than four characters or occur in one of their secrets.
+That is a backstop against an allowance that would let everything through, not
+a proof that one is safe; the review it gets on the way to the default branch
+is.
+
+Anything else is an error, printed as a GitHub annotation, and the exit status
+is 1. The config goes to FILE, or to standard output; errors always go to
+standard output, where GitHub reads annotations, so the workflow passes --out.
+Standard library only, Python 3.11+ (tomllib).
+"""
+import json
+import random
+import re
+import string
+import sys
+import tomllib
+
+ENTRY_KEYS = {"description", "targetRules", "regexTarget", "regexes", "stopwords"}
+REFUSED_KEYS = {
+    "paths": "says where a finding is, so it would also hide a real secret added to that file later",
+    "commits": "says where a finding is, so it would also hide a real secret in that commit",
+    "condition": "only matters alongside paths or commits, which aren't allowed",
+}
+TARGETS = ("secret", "match", "line")
+MIN_STOPWORD = 4
+
+
+def canaries():
+    """(secret, match, line) triples for made-up credentials, the way a rule
+    would report them. Generated, not written out, so that this file doesn't
+    trip the scan it configures; seeded, so that what passes doesn't change
+    between runs."""
+    rng = random.Random(20261130)
+    alnum = string.ascii_letters + string.digits
+
+    def rand(n, alphabet=alnum):
+        return "".join(rng.choice(alphabet) for _ in range(n))
+
+    secrets = {
+        "api_key": rand(32),
+        "GITHUB_TOKEN": "ghp_" + rand(36),
+        "AWS_ACCESS_KEY_ID": "AKIA" + rand(16, string.ascii_uppercase + string.digits),
+        "AWS_SECRET_ACCESS_KEY": rand(40, alnum + "+/"),
+        "OPENAI_API_KEY": "sk-proj-" + rand(48, alnum + "_-"),
+        "HF_TOKEN": "hf_" + rand(34),
+        "R2_SECRET_ACCESS_KEY": rand(64, string.hexdigits[:16]),
+        "password": rand(20, alnum + "!@#%^&*"),
+        "client_secret": rand(24) + "2024",
+    }
+    for name, secret in secrets.items():
+        for match in (f'{name} = "{secret}"', f"{name}={secret}", f'"{name}": "{secret}"',
+                      f"{name}: {secret}", f"'{name}': '{secret}'"):
+            yield {"secret": secret, "match": match, "line": f"    {match},"}
+
+
+CANARIES = list(canaries())
+
+
+def bad_string(s):
+    """Why s can't be used as a TOML string in the output, or None."""
+    if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in s):
+        return "contains a control character"
+    return None
+
+
+def check_entry(entry, where):
+    """The problems with one [[allowlists]] entry, as messages."""
+    if not isinstance(entry, dict):
+        return [f"{where} isn't a table"]
+    errors = []
+    for key in sorted(entry):
+        if key in REFUSED_KEYS:
+            errors.append(f"{where}: `{key}` isn't allowed: it {REFUSED_KEYS[key]}")
+        elif key not in ENTRY_KEYS:
+            errors.append(f"{where}: unknown key `{key}` (allowed: {', '.join(sorted(ENTRY_KEYS))})")
+
+    def strings(key, required):
+        value = entry.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+            errors.append(f"{where}: `{key}` must be a list of non-empty strings")
+            return []
+        if required and not value:
+            errors.append(f"{where}: `{key}` is required")
+        for v in value:
+            if why := bad_string(v):
+                errors.append(f"{where}: a `{key}` entry {why}")
+        return value
+
+    description = entry.get("description")
+    if not isinstance(description, str) or not description.strip():
+        errors.append(f"{where}: `description` is required: say what this allows and why it's harmless")
+    elif why := bad_string(description):
+        errors.append(f"{where}: `description` {why}")
+    strings("targetRules", required=True)
+    target = entry.get("regexTarget", "secret")
+    if target not in TARGETS:
+        errors.append(f"{where}: `regexTarget` must be one of {', '.join(TARGETS)}")
+        target = "line"  # test the regexes against the most text
+    regexes = strings("regexes", required=False)
+    stopwords = strings("stopwords", required=False)
+    if not regexes and not stopwords:
+        errors.append(f"{where}: needs `regexes` or `stopwords`: what does an allowed finding look like?")
+
+    for rx in regexes:
+        try:
+            compiled = re.compile(rx)
+        except re.error as e:
+            errors.append(f"{where}: regex {rx!r} doesn't compile: {e}")
+            continue
+        if compiled.search(""):
+            errors.append(f"{where}: regex {rx!r} matches the empty string, so it allows every finding")
+        elif hit := next((c for c in CANARIES if compiled.search(c[target])), None):
+            errors.append(f"{where}: regex {rx!r} is too broad: it allows a made-up "
+                          f"credential ({target} {hit[target][:12]}...)")
+    for word in stopwords:
+        if len(word) < MIN_STOPWORD:
+            errors.append(f"{where}: stopword {word!r} is shorter than {MIN_STOPWORD} characters")
+        elif any(word.lower() in c["secret"].lower() for c in CANARIES):
+            errors.append(f"{where}: stopword {word!r} is too broad: it occurs in a made-up credential")
+    return errors
+
+
+def check_exceptions(doc, name):
+    """The problems with a whole exceptions file, parsed, as messages."""
+    errors = [f"{name}: `{key}` isn't allowed here: only [[allowlists]] entries are"
+              for key in sorted(doc) if key != "allowlists"]
+    entries = doc.get("allowlists", [])
+    if not isinstance(entries, list):
+        return errors + [f"{name}: `allowlists` must be an array of tables, [[allowlists]]"]
+    for i, entry in enumerate(entries, 1):
+        errors += check_entry(entry, f"{name}, [[allowlists]] #{i}")
+    return errors
+
+
+def toml_entry(entry):
+    """One checked entry as TOML. JSON's string escapes are all valid in TOML
+    basic strings, and bad_string has refused the characters they'd differ on."""
+    def s(v):
+        return json.dumps(v, ensure_ascii=False)
+    lines = ["[[allowlists]]", f"description = {s(entry['description'])}"]
+    for key in ("targetRules", "regexTarget", "regexes", "stopwords"):
+        if key in entry:
+            value = entry[key]
+            lines.append(f"{key} = " + (s(value) if isinstance(value, str) else "[" + ", ".join(map(s, value)) + "]"))
+    return "\n".join(lines)
+
+
+def assemble(shared_text, exceptions_text=None, name="gitleaks-exceptions.toml"):
+    """(config text, errors)."""
+    try:
+        tomllib.loads(shared_text)
+    except tomllib.TOMLDecodeError as e:
+        return None, [f"the shared config doesn't parse: {e}"]
+    if exceptions_text is None:
+        return shared_text, []
+    try:
+        doc = tomllib.loads(exceptions_text)
+    except tomllib.TOMLDecodeError as e:
+        return None, [f"{name} doesn't parse: {e}"]
+    errors = check_exceptions(doc, name)
+    if errors:
+        return None, errors
+    entries = doc.get("allowlists", [])
+    out = shared_text.rstrip("\n") + "\n"
+    if entries:
+        out += f"\n# From {name}, on the default branch.\n\n" + "\n\n".join(map(toml_entry, entries)) + "\n"
+    tomllib.loads(out)  # a bug here, not in the input, if this fails
+    return out, []
+
+
+def main(argv):
+    out_path = None
+    if len(argv) > 2 and argv[1] == "--out":
+        out_path, argv = argv[2], argv[:1] + argv[3:]
+    if not 2 <= len(argv) <= 4:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    shared = open(argv[1], encoding="utf-8").read()
+    exceptions = open(argv[2], encoding="utf-8").read() if len(argv) > 2 else None
+    name = argv[3] if len(argv) > 3 else (argv[2] if len(argv) > 2 else "")
+    out, errors = assemble(shared, exceptions, name)
+    for e in errors:
+        print(f"::error file={name}::{e}" if name else f"::error::{e}")
+    if errors:
+        return 1
+    if out_path:
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(out)
+    else:
+        sys.stdout.write(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,39 @@
+# gitleaks' config for reusable-security.yml: the default rules, plus the
+# allowances every repository gets. It is kept out of gitleaks' default place
+# (.gitleaks.toml), which the workflow refuses to find in a caller's checkout:
+# there, a pull request could use it to exempt its own secret. Changes here
+# reach callers only when they move their pin.
+#
+# A repository's own allowances go in .github/security/gitleaks-exceptions.toml,
+# read from its default branch, never from the change under review;
+# gitleaks_config.py checks that file and appends it to this one.
+#
+# Every allowance here is scoped to the rule it was written for, and says what
+# a finding looks like (regexTarget = "match", the text the rule matched), not
+# where it is: a path or commit allowance would also hide a real secret added
+# there later. To lint locally:
+#   python3 .github/security/gitleaks_config.py .github/security/gitleaks.toml > /tmp/gitleaks.toml
+#   gitleaks git --config /tmp/gitleaks.toml .
+
+[extend]
+useDefault = true
+
+# Conda environment exports pin name=version=build, where the build string
+# ends in a 7-hex-digit hash and a build number. generic-api-key reads
+# "tokenizers", "tiktoken", "aws-c-auth" and the like as the name of a key and
+# the rest as its value.
+[[allowlists]]
+description = "conda build strings (name=version=build_hash_n)"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''^[A-Za-z0-9_.-]+=[A-Za-z0-9_.+!-]+=[A-Za-z0-9_]*h[0-9a-f]{7}_[0-9]+$''']
+
+# BibTeX citation keys in the authorTitleWordsYear form reference managers
+# generate (brownIfYouRise2022, saha2023a), in code or a log: a "bibkey"
+# field, letters, then a four-digit year and at most one letter. No
+# provider's credentials look like that.
+[[allowlists]]
+description = "BibTeX citation keys (bibkey = authorTitleYear)"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''^(?i:bibkey)['"]?\s*[:=]\s*['"]?[A-Za-z]+[0-9]{4}[a-z]?['"]?\s*$''']

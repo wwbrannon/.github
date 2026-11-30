@@ -12,6 +12,8 @@
   `uses: ./` (resolved against the caller's checkout, not this repository).
 - A reusable workflow runs shared actions only from .shared/, its own checkout
   of this repository at its own commit, and checks that checkout out first.
+- The secret scan runs with the shared config, and takes a caller's exceptions
+  from its default branch, never from the checkout under review.
 """
 import os
 import re
@@ -144,6 +146,16 @@ check("each job checks out .shared/ at its own commit, guarded, before using it"
 no_main = [f"{f}:{n}" for f in reusable for n, line in code_lines(text[f])
            if re.search(r"\bref: main\b|origin/main\b", line)]
 check("no reusable workflow assumes the default branch is main", not no_main, "; ".join(no_main))
+
+print("  secret scan")
+security = text[f"{WORKFLOWS}/reusable-security.yml"]
+scan = re.search(r"\n *gitleaks git (.*)", security)
+check("gitleaks runs with the assembled config, and ignores gitleaks:allow",
+      scan is not None and '--config "$config"' in scan.group(1) and "--ignore-gitleaks-allow" in scan.group(1))
+check("the config is assembled from .shared/ and the default branch's exceptions",
+      "python3 .shared/.github/security/gitleaks_config.py --out \"$config\"" in security
+      and 'git show "origin/$DEFAULT_BRANCH:$exceptions"' in security
+      and "exceptions=.github/security/gitleaks-exceptions.toml" in security)
 
 print(f"\n  {len(action_files) + len(workflow_files)} files, {failed} failed")
 sys.exit(1 if failed else 0)
