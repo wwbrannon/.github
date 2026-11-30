@@ -214,6 +214,18 @@ class WithGitleaks(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         self.assertIn("::error file=x.toml::the allowances let gitleaks miss", bad.stdout)
 
+    def test_a_rule_no_canary_triggers_is_refused(self):
+        out, errors = assemble('''
+            [[allowlists]]
+            description = "would allow every private key"
+            targetRules = ["private-key"]
+            regexTarget = "match"
+            regexes = ['-----BEGIN']
+        ''')
+        self.assertEqual(errors, [], "Python's check alone accepts this")
+        errors = gc.gitleaks_errors(out)
+        self.assertTrue(any("no made-up credential triggers rule 'private-key'" in e for e in errors), errors)
+
     def test_unknown_rule_fails_in_gitleaks(self):
         out, errors = assemble('''
             [[allowlists]]

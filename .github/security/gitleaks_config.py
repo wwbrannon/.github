@@ -21,8 +21,10 @@ each of them:
   only matters alongside them.
 
 and narrow. With --gitleaks, gitleaks itself scans a fixed set of made-up
-credentials twice, with its default rules and with the assembled config, and
-every one the default rules flag must still be flagged: the regexes are
+credentials twice, with its default rules and with the assembled config;
+every one the default rules flag must still be flagged, and every rule an
+allowance targets must flag at least one of them, or the check can't see
+what the allowance hides: the regexes are
 tested by the engine that applies them, Go's RE2, which reads some syntax
 differently from Python's re (a POSIX class like [[:alnum:]] is one character
 class to RE2, and a class followed by literal "]"s to Python). The workflow
@@ -74,10 +76,10 @@ def canaries():
     secrets = {
         "api_key": rand(32),
         "GITHUB_TOKEN": "ghp_" + rand(36),
-        "AWS_ACCESS_KEY_ID": "AKIA" + rand(16, string.ascii_uppercase + string.digits),
+        "AWS_ACCESS_KEY_ID": "AKIA" + rand(16, string.ascii_uppercase + "234567"),  # base32, as AWS's are
         "AWS_SECRET_ACCESS_KEY": rand(40, alnum + "+/"),
         "OPENAI_API_KEY": "sk-proj-" + rand(48, alnum + "_-"),
-        "HF_TOKEN": "hf_" + rand(34),
+        "HF_TOKEN": "hf_" + rand(34, string.ascii_letters),  # letters only, as Hugging Face's are
         "R2_SECRET_ACCESS_KEY": rand(64, string.hexdigits[:16]),
         "password": rand(20, alnum + "!@#%^&*"),
         "client_secret": rand(24) + "2024",
@@ -240,8 +242,15 @@ def gitleaks_errors(config_text, gitleaks="gitleaks"):
         assembled, why = scan("assembled", config_text)
         if assembled is None:
             return [f"gitleaks refused the assembled config: {why}"]
-    return [f"the allowances let gitleaks miss a made-up credential: {rule} on line "
-            f"{n}, {lines[n - 1].strip()[:20]}..." for n, rule in sorted(default - assembled)]
+    # An allowance for a rule none of the made-up credentials trigger can't
+    # hide one of them, however broad it is, so the comparison below would
+    # pass it: the backstop only covers rules it can test.
+    tested = {rule for _, rule in default}
+    targeted = {r for e in tomllib.loads(config_text).get("allowlists", []) for r in e.get("targetRules", [])}
+    errors = [f"no made-up credential triggers rule {rule!r}, so an allowance for it can't be checked; "
+              "add one to canaries() in wwbrannon/.github first" for rule in sorted(targeted - tested)]
+    return errors + [f"the allowances let gitleaks miss a made-up credential: {rule} on line "
+                     f"{n}, {lines[n - 1].strip()[:20]}..." for n, rule in sorted(default - assembled)]
 
 
 def annotation(message, name):

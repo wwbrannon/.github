@@ -80,7 +80,9 @@ like with `regexes` (tested against `regexTarget`: `secret`, the default,
 since they would also hide a real secret added there later, and so is
 anything other than `[[allowlists]]` entries. As a backstop, the pinned
 gitleaks scans a set of made-up credentials with the assembled config, and
-every one its default rules flag must still be flagged; this tests the
+every one its default rules flag must still be flagged, and an allowance
+may target only rules that flag at least one of them, the rules the backstop
+can test; this tests the
 regexes with gitleaks' own engine (Go's RE2), which reads some syntax, such as
 POSIX classes, differently from Python. A quicker first pass in Python names
 the entry at fault: no regex that matches the empty string or one of those
