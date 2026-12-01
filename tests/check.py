@@ -13,7 +13,9 @@
 - A reusable workflow runs shared actions only from .shared/, its own checkout
   of this repository at its own commit, and checks that checkout out first.
 - The secret scan runs with the shared config, and takes a caller's exceptions
-  from its default branch, never from the checkout under review.
+  from its default branch, never from the checkout under review. It scans a
+  range only for a pull request, a merge group or a fast-forward push, and the
+  whole history otherwise.
 - A branch is named by its full ref, refs/remotes/origin/<branch>: a short
   origin/<branch> resolves to a tag of that name first.
 """
@@ -170,6 +172,14 @@ check("the config is assembled from .shared/ and the default branch's exceptions
       and not re.search(r'(?<![/\w])origin/\$\{?DEFAULT_BRANCH', security.replace(
           '"refs/remotes/origin/$DEFAULT_BRANCH', ""))
       and "exceptions=.github/security/gitleaks-exceptions.toml" in security)
+
+scan_opts = re.search(r"\n *gitleaks git (.*)", security)
+check("the scan narrows to a range only for a PR, a merge group or a fast-forward push",
+      scan_opts is not None and '--log-opts="$log_opts"' in scan_opts.group(1)
+      and "pull_request | merge_group) scan_from=$change_base ;;" in security
+      and 'git merge-base --is-ancestor "$before" HEAD' in security
+      and re.search(r"else\n\s+log_opts=HEAD\n", security) is not None
+      and len(re.findall(r"scan_from=", security)) == 3)  # empty, PR/group, push
 
 short = []
 for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:

@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The security job's whole-history scan, which push and pull_request no
+  # longer run (they scan their own commits): weekly, and on demand.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
