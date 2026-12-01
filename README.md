@@ -17,7 +17,7 @@ there, so that one SHA fixes the workflow and every action it uses together.
 
 | Workflow | Does |
 |---|---|
-| `reusable-security.yml` | gitleaks over the whole history, and actionlint with shellcheck over every `run:` block. Both use shared rules and take no config from the checkout, so a pull request can't switch off the check that gates it: a `.gitleaks.toml`, `.gitleaksignore`, `.github/actionlint.y*ml` or `.shellcheckrc` fails the job. A repository's own secret-scan allowances are read from its default branch ([below](#allowing-a-false-positive)) |
+| `reusable-security.yml` | gitleaks over each change's commits and, on a schedule, the whole history, and actionlint with shellcheck over every `run:` block. Both use shared rules and take no config from the checkout, so a pull request can't switch off the check that gates it: a `.gitleaks.toml`, `.gitleaksignore`, `.github/actionlint.y*ml` or `.shellcheckrc` fails the job. A repository's own secret-scan allowances are read from its default branch ([below](#allowing-a-false-positive)) |
 | `reusable-claude-review.yml` | reviews each pull request with headless, read-only Claude Code and posts a pull request review, findings inline where the diff allows |
 | `reusable-claude-mention.yml` | answers `@claude` in a pull request's discussion, from someone with write access, with the same read-only tools |
 
@@ -30,12 +30,24 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"  # weekly: the whole history, with the pinned rules
+  workflow_dispatch:      # the same, on demand
 permissions:
   contents: read
 jobs:
   security:
     uses: wwbrannon/.github/.github/workflows/reusable-security.yml@<sha> # <tag>
 ```
+
+gitleaks scans only what each event adds: a pull request its own commits, a
+merge queue group its commits, a push the commits it pushed (a merged pull
+request's were scanned in the pull request; this covers a direct push). A
+push that rewrote history, or a new branch, scans the whole history. So does
+any other event, which is what the schedule is for: it rescans old commits
+with the rules a new pin brings, which no range does. In a large repository
+the whole history takes minutes (lmhte's 1,900 commits, 440 MB, took about
+nine on a hosted runner, CPU-bound); a range takes seconds.
 
 The checks report as `security / gitleaks` and `security / actionlint`; those
 are the names to require in a branch ruleset. A repository that runs on

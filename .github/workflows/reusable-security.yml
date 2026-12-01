@@ -1,9 +1,10 @@
 name: Security (reusable)
 
-# A secret scan of the repository's whole history (gitleaks) and a lint of its
+# A secret scan of the repository's history (gitleaks) and a lint of its
 # workflows (actionlint, with shellcheck over every run: block). Nothing here is
-# specific to one repository; call it on push to the default branch and on
-# pull_request.
+# specific to one repository; call it on pull_request, on push to the default
+# branch, and on a schedule and workflow_dispatch, which scan the whole history
+# (see the gitleaks job for what each event scans).
 #
 # Both tools are pinned by tag and digest in install-tools' own Dockerfile,
 # which Dependabot keeps current, and installed from those images -- not from
@@ -26,19 +27,33 @@ permissions:
 jobs:
   gitleaks:
     runs-on: ubuntu-latest
-    # The whole history scans in seconds; this bounds a pathological regex
-    # in a pull request's exceptions, which Python's re checks by backtracking.
-    timeout-minutes: 10
+    # A pull request or merge group scans only its own commits, in seconds, so
+    # its bound is short: it stops a pathological regex in the change's
+    # exceptions, which Python's re checks by backtracking. A whole-history
+    # scan is CPU-bound and can take minutes in a large repository (lmhte's
+    # 1,900 commits, 440 MB: about nine on a hosted runner).
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 10 || 60 }}
     steps:
-      # Full history, and all of it scanned: a secret committed and then
-      # deleted is still in the repository for anyone who clones it. The whole
-      # history takes well under a second, so there's no case for working out
-      # just the PR's commit range.
+      # Full history, fetched: the default branch's exceptions and every
+      # range below need it. What is SCANNED depends on the event:
       #
-      # But only history reachable from HEAD -- on a PR the merge commit, so
-      # main plus the PR; on a push, main. Left to itself gitleaks scans every
-      # ref, and fetch-depth: 0 fetches every branch, so one branch's finding
-      # would fail every other branch's PR.
+      # - pull_request: the commits the PR adds, HEAD^1..HEAD (checkout's merge
+      #   commit, from the target branch's tip). Every commit, not the net
+      #   diff, so a secret added and then deleted on the branch is caught.
+      # - merge_group: the group's commits, from its base.
+      # - push: the commits the push added, before..after. A merged PR's were
+      #   scanned in the PR already, and this still covers a direct push or a
+      #   bypass merge. A push whose before isn't an ancestor of HEAD (a force
+      #   push, a new branch) scans the whole history.
+      # - anything else (schedule, workflow_dispatch): the whole history. That
+      #   rescans old commits with whatever rules a new pin brings, which the
+      #   ranges above never do, so callers should run it on a schedule.
+      #
+      # Whole history means what HEAD reaches. Left to itself gitleaks scans
+      # every ref, and fetch-depth: 0 fetches every branch, so one branch's
+      # finding would fail every other branch's PR. A secret committed and
+      # then deleted on the default branch is still in it for anyone who
+      # clones it, so the whole history is what a scheduled scan covers.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -101,6 +116,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EVENT_NAME: ${{ github.event_name }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           for f in .gitleaks.toml .gitleaksignore; do
             if [ -e "$f" ]; then
@@ -138,9 +154,28 @@ jobs:
               echo "::notice file=$exceptions::this change deletes the secret scan's exceptions"
             fi
           fi
+          # What to scan: see the comment on the checkout above.
+          scan_from=
+          case $EVENT_NAME in
+            pull_request | merge_group) scan_from=$change_base ;;
+            push)
+              if [[ $PUSH_BEFORE =~ ^[0-9a-f]+$ && ! $PUSH_BEFORE =~ ^0+$ ]] \
+                && before=$(git rev-parse -q --verify "$PUSH_BEFORE^{commit}") \
+                && git merge-base --is-ancestor "$before" HEAD; then
+                scan_from=$before
+              fi
+              ;;
+          esac
+          if [ -n "$scan_from" ]; then
+            log_opts="$scan_from..HEAD"
+            echo "scanning $(git rev-list --count "$log_opts") commit(s), $log_opts ($EVENT_NAME)"
+          else
+            log_opts=HEAD
+            echo "scanning the whole history, $(git rev-list --count HEAD) commit(s) ($EVENT_NAME)"
+          fi
           config="$RUNNER_TEMP/gitleaks.toml"
           python3 .shared/.github/security/gitleaks_config.py --gitleaks gitleaks --out "$config" "${args[@]}"
-          gitleaks git --redact --verbose --log-opts=HEAD --ignore-gitleaks-allow --config "$config" .
+          gitleaks git --redact --verbose --log-opts="$log_opts" --ignore-gitleaks-allow --config "$config" .
           if [ -n "$changed" ]; then
             echo "::error file=$exceptions::this change edits the secret scan's allowances, which is checked and valid but takes effect only once someone who can bypass this check merges it; the scan above used $DEFAULT_BRANCH's"
             exit 1
