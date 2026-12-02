@@ -181,6 +181,15 @@ check("the scan narrows to a range only for a PR, a merge group or a fast-forwar
       and re.search(r"else\n\s+log_opts=HEAD\n", security) is not None
       and len(re.findall(r"scan_from=", security)) == 3)  # empty, PR/group, push
 
+print("  review engine")
+engine = open(f"{ACTIONS}/claude-review/claude-review.sh").read()
+# Linux caps one argument at 128 KiB: what grows with the change goes by file.
+check("claude-review.sh gives claude its prompt on stdin, not as an argument",
+      '-p  # the prompt comes on stdin' in engine and '< "$work/task.md"' in engine
+      and not re.search(r'-p "\$task"', engine))
+check("claude-review.sh gives jq the anchors by file, not as an argument",
+      engine.count('--rawfile anchors "$anchors_file"') == 2 and "--arg anchors" not in engine)
+
 short = []
 for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:
     for n, line in code_lines(text[f] if f in text else open(f).read()):

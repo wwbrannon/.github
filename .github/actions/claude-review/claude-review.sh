@@ -177,6 +177,10 @@ whatever you need.
 EOF
 	)
 fi
+# Given to claude on stdin, not as an argument: it holds every commit message
+# and, for a request, the discussion, and Linux caps one argument (or one
+# environment string) at 128 KiB, past which claude never starts.
+printf '%s\n' "$task" > "$work/task.md"
 
 # The review's shape, so CI can place each finding without parsing Markdown.
 # The prompt describes the fields.
@@ -205,7 +209,7 @@ schema='{
 }'
 
 args=(
-	-p "$task"
+	-p  # the prompt comes on stdin, from $work/task.md
 	--append-system-prompt-file "$prompt_file"
 	--tools "Read,Grep,Glob"
 	# Read rules govern Grep and Glob too, and symlinks are judged by their
@@ -232,7 +236,7 @@ args+=(--model "${CLAUDE_REVIEW_MODEL:-claude-opus-5-5}")
 [[ -z $request ]] && args+=(--json-schema "$schema")
 
 echo "${request:+answering a request on }$base_sha..$head_sha ($stat)" >&2
-out=$(cd "$work/src" && claude "${args[@]}") || true  # report the failure below
+out=$(cd "$work/src" && claude "${args[@]}" < "$work/task.md") || true  # report the failure below
 
 # Summed over every model the run used, subagents included, so they cover the
 # whole run. To stderr, so stdout stays ready to post. The dollar figure is at
@@ -264,9 +268,13 @@ review=$(jq -c 'select(.is_error | not) | .structured_output // empty' <<<"$out"
 # inside a hunk, added or context, one "path<TAB>line" per line. GitHub diffs
 # a pull request from the merge base with three lines of context, as this
 # does. Paths git has to quote are left out, so findings there stay in the body.
-anchors=""
+# jq reads them from a file (--rawfile): there is one per line of the diff, and
+# as an argument a large change's list passed the 128 KiB a single argument may
+# hold, so jq never started and a finished review was lost.
+anchors_file="$work/anchors.tsv"
+: > "$anchors_file"
 if [[ -n ${CLAUDE_REVIEW_INLINE:-} ]]; then
-	anchors=$(git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv -U3 \
+	git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv -U3 \
 		--src-prefix=a/ --dst-prefix=b/ "$base_sha" "$head_sha" | awk '
 		/^diff --git / { hunk = 0; path = ""; next }
 		!hunk && /^\+\+\+ / {  # git ends the name with a tab when it has a space
@@ -274,8 +282,8 @@ if [[ -n ${CLAUDE_REVIEW_INLINE:-} ]]; then
 		}
 		/^@@ / { hunk = 1; match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1); next }
 		hunk && /^[ +]/ { if (path != "") print path "\t" line; line++ }
-	')
-	jq --arg anchors "$anchors" '
+	' > "$anchors_file"
+	jq --rawfile anchors "$anchors_file" '
 		($anchors | split("\n") | map({(.): true}) | add // {}) as $ok
 		| [.findings[] | select($ok["\(.path)\t\(.line)"])
 		   | {path, line, side: "RIGHT",
@@ -285,7 +293,7 @@ fi
 
 # The layout prompt.md gives for an interactive review, except that a finding
 # posted inline is only pointed to.
-rendered=$(jq -r --arg anchors "$anchors" '
+rendered=$(jq -r --rawfile anchors "$anchors_file" '
 	($anchors | split("\n") | map({(.): true}) | add // {}) as $ok
 	| "## Claude review\n\n\(.summary)\n\n### Findings\n\n"
 	+ (if (.findings | length) == 0 then "No findings."
