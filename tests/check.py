@@ -193,6 +193,12 @@ meta_by_file = [f for f in (f"{WORKFLOWS}/reusable-claude-review.yml", f"{WORKFL
                 if "pr-meta-file: ${{ runner.temp }}/pr-meta.txt" not in text[f] or re.search(r"^\s+pr-meta:", text[f], re.M)]
 check("the review workflows pass the PR's text as a file, not an environment string",
       not meta_by_file, "; ".join(meta_by_file))
+# A body or diff hunk (user text, up to 65,536 characters) in env can pass the
+# 128 KiB a string may hold, and then nothing in that step or job can start.
+big_env = [f"{f}:{n}" for f in reusable for n, line in code_lines(text[f])
+           if re.search(r"^\s+[A-Z_]+: \$\{\{[^}]*(\.body\b|diff_hunk)", line)]
+check("no workflow puts a comment, review or PR body, or a diff hunk, in env",
+      not big_env, "; ".join(big_env))
 
 short = []
 for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:

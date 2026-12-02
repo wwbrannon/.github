@@ -71,10 +71,13 @@ jobs:
       pull-requests: write  # the reply and the 👀 reaction
     env:
       # Event fields reach scripts through env, never interpolated into them.
+      # Not the request's text, nor an inline comment's diff hunk: each step
+      # reads those from $GITHUB_EVENT_PATH, since env is capped at 128 KiB a
+      # string, and a comment of 65,536 multi-byte characters passes that,
+      # which would stop every step in the job from starting.
       EVENT_NAME: ${{ github.event_name }}
       REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
-      REQUEST_BODY: ${{ github.event.comment.body || github.event.review.body }}
       REQUEST_AUTHOR: ${{ github.event.comment.user.login || github.event.review.user.login }}
       REQUEST_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
       COMMENT_ID: ${{ github.event.comment.id }}
@@ -86,7 +89,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! grep -Eiq '(^|[^[:alnum:]_/.-])@claude($|[^[:alnum:]_-])' <<<"$REQUEST_BODY"; then
+          request_body=$(jq -r '(.comment.body // .review.body) // ""' "$GITHUB_EVENT_PATH")
+          if ! grep -Eiq '(^|[^[:alnum:]_/.-])@claude($|[^[:alnum:]_-])' <<<"$request_body"; then
             echo "No @claude mention, only a longer name containing it"
             exit 0
           fi
@@ -149,7 +153,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REVIEW_PATH: ${{ github.event.comment.path }}
           REVIEW_LINE: ${{ github.event.comment.line || github.event.comment.original_line }}
-          DIFF_HUNK: ${{ github.event.comment.diff_hunk }}
         run: |
           case "$EVENT_NAME" in
             issue_comment)
@@ -198,11 +201,13 @@ jobs:
           # tag and pass itself off as a <request>.
           entry='"--- @\(.who), \(.kind), \(.at):\n\(.body | if length > 4000 then .[:4000] + " […]" else . end)\n" | gsub("<"; "&lt;")'
           {
-            printf '<request author="%s">\n%s\n</request>\n' "$REQUEST_AUTHOR" "$REQUEST_BODY"
+            request_body=$(jq -r '(.comment.body // .review.body) // ""' "$GITHUB_EVENT_PATH")
+            printf '<request author="%s">\n%s\n</request>\n' "$REQUEST_AUTHOR" "$request_body"
             if [ "$EVENT_NAME" = pull_request_review_comment ]; then
               printf '\n<thread>\n'
               printf 'The request was left on %s, line %s, in this part of the diff:\n%s\n\n' \
-                "$REVIEW_PATH" "$REVIEW_LINE" "$DIFF_HUNK" | sed 's/</\&lt;/g'
+                "$REVIEW_PATH" "$REVIEW_LINE" "$(jq -r '.comment.diff_hunk // ""' "$GITHUB_EVENT_PATH")" \
+                | sed 's/</\&lt;/g'
               jq -rs --argjson t "$THREAD_ID" --argjson r "$request_id" \
                 "sort_by(.at) | .[] | select(.thread == \$t and .id != \$r) | $entry" "$RUNNER_TEMP/discussion.jsonl"
               echo '</thread>'
