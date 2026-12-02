@@ -181,6 +181,25 @@ check("the scan narrows to a range only for a PR, a merge group or a fast-forwar
       and re.search(r"else\n\s+log_opts=HEAD\n", security) is not None
       and len(re.findall(r"scan_from=", security)) == 3)  # empty, PR/group, push
 
+print("  review engine")
+engine = open(f"{ACTIONS}/claude-review/claude-review.sh").read()
+# Linux caps one argument at 128 KiB: what grows with the change goes by file.
+check("claude-review.sh gives claude its prompt on stdin, not as an argument",
+      '-p  # the prompt comes on stdin' in engine and '< "$work/task.md"' in engine
+      and not re.search(r'-p "\$task"', engine))
+check("claude-review.sh gives jq the anchors by file, not as an argument",
+      engine.count('--rawfile anchors "$anchors_file"') == 2 and "--arg anchors" not in engine)
+meta_by_file = [f for f in (f"{WORKFLOWS}/reusable-claude-review.yml", f"{WORKFLOWS}/reusable-claude-mention.yml")
+                if "pr-meta-file: ${{ runner.temp }}/pr-meta.txt" not in text[f] or re.search(r"^\s+pr-meta:", text[f], re.M)]
+check("the review workflows pass the PR's text as a file, not an environment string",
+      not meta_by_file, "; ".join(meta_by_file))
+# A body or diff hunk (user text, up to 65,536 characters) in env can pass the
+# 128 KiB a string may hold, and then nothing in that step or job can start.
+big_env = [f"{f}:{n}" for f in reusable for n, line in code_lines(text[f])
+           if re.search(r"^\s+[A-Z_]+: \$\{\{[^}]*(\.body\b|diff_hunk)", line)]
+check("no workflow puts a comment, review or PR body, or a diff hunk, in env",
+      not big_env, "; ".join(big_env))
+
 short = []
 for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:
     for n, line in code_lines(text[f] if f in text else open(f).read()):

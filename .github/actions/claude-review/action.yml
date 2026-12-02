@@ -21,7 +21,13 @@ inputs:
     description: the branch the criteria come from
     required: true
   pr-meta:
-    description: the PR's number, author, title and body, passed to Claude as untrusted context
+    description: >-
+      the PR's number, author, title and body, passed to Claude as untrusted
+      context; prefer pr-meta-file, since this reaches the script as one
+      environment string, which Linux caps at 128 KiB
+    default: ""
+  pr-meta-file:
+    description: a file holding what pr-meta would (used instead of it when set)
     default: ""
   request:
     description: >-
@@ -76,6 +82,7 @@ runs:
         BASE: ${{ inputs.base }}
         CLAUDE_REVIEW_DEFAULT_BRANCH: ${{ inputs.default-branch }}
         CLAUDE_REVIEW_PR_META: ${{ inputs.pr-meta }}
+        CLAUDE_REVIEW_PR_META_FILE: ${{ inputs.pr-meta-file }}
         CLAUDE_REVIEW_REQUEST: ${{ inputs.request }}
         INLINE: ${{ inputs.inline }}
         CLAUDE_REVIEW_BUDGET_USD: ${{ inputs.budget-usd }}
