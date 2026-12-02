@@ -213,13 +213,10 @@ jobs:
               "$RUNNER_TEMP/discussion.jsonl" | tail -c 60000
             echo '</discussion>'
           } > "$RUNNER_TEMP/request.txt"
-          # Multi-line, so written with a delimiter no PR text can contain.
-          delimiter="EOF_$(openssl rand -hex 16)"
-          {
-            echo "pr_meta<<$delimiter"
-            jq -r '"PR #\(.number) by \(.user.login): \(.title)\n\n\(.body // "")"' "$RUNNER_TEMP/pr.json"
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
+          # To a file: as an input it would reach the script as one environment
+          # string, which Linux caps at 128 KiB, and a PR body can be longer.
+          jq -r '"PR #\(.number) by \(.user.login): \(.title)\n\n\(.body // "")"' \
+            "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr-meta.txt"
           echo "reply=answer" >> "$GITHUB_OUTPUT"
 
       - id: respond
@@ -229,7 +226,7 @@ jobs:
           head: ${{ steps.context.outputs.head_sha }}
           base: ${{ steps.context.outputs.base }}
           default-branch: ${{ github.event.repository.default_branch }}
-          pr-meta: ${{ steps.context.outputs.pr_meta }}
+          pr-meta-file: ${{ runner.temp }}/pr-meta.txt
           request: ${{ runner.temp }}/request.txt
           budget-usd: ${{ inputs.budget-usd }}
           model: ${{ inputs.model }}

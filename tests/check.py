@@ -189,6 +189,10 @@ check("claude-review.sh gives claude its prompt on stdin, not as an argument",
       and not re.search(r'-p "\$task"', engine))
 check("claude-review.sh gives jq the anchors by file, not as an argument",
       engine.count('--rawfile anchors "$anchors_file"') == 2 and "--arg anchors" not in engine)
+meta_by_file = [f for f in (f"{WORKFLOWS}/reusable-claude-review.yml", f"{WORKFLOWS}/reusable-claude-mention.yml")
+                if "pr-meta-file: ${{ runner.temp }}/pr-meta.txt" not in text[f] or re.search(r"^\s+pr-meta:", text[f], re.M)]
+check("the review workflows pass the PR's text as a file, not an environment string",
+      not meta_by_file, "; ".join(meta_by_file))
 
 short = []
 for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:

@@ -26,6 +26,8 @@
 # branch's), CLAUDE_REVIEW_DEFAULT_BRANCH (default: what origin/HEAD names, else
 # main), CLAUDE_REVIEW_OFFLINE (don't fetch: the refs are already local, as in
 # CI), CLAUDE_REVIEW_PR_META (PR title/body to pass along; --pr sets it from gh),
+# CLAUDE_REVIEW_PR_META_FILE (a file holding the same, used over the variable:
+# one environment string can't pass 128 KiB, a PR body can),
 # CLAUDE_REVIEW_MODEL (default claude-opus-5-5, as in CI), CLAUDE_REVIEW_BUDGET_USD
 # (default 5), CLAUDE_REVIEW_OUT (also write the output to this file),
 # CLAUDE_REVIEW_INLINE (write the findings on lines the diff touches to this
@@ -48,6 +50,10 @@ request=${CLAUDE_REVIEW_REQUEST:-}
 [[ -z $request || -f $request ]] || { echo "missing $request" >&2; exit 1; }
 
 pr_meta=${CLAUDE_REVIEW_PR_META:-}
+if [[ -n ${CLAUDE_REVIEW_PR_META_FILE:-} ]]; then
+	[[ -f $CLAUDE_REVIEW_PR_META_FILE ]] || { echo "missing $CLAUDE_REVIEW_PR_META_FILE" >&2; exit 1; }
+	pr_meta=$(cat "$CLAUDE_REVIEW_PR_META_FILE")
+fi
 if [[ ${1:-} == --pr ]]; then
 	pr=${2:?usage: --pr NUMBER}
 	head_ref=$(gh pr view "$pr" --json headRefOid -q .headRefOid)

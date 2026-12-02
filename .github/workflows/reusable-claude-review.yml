@@ -88,16 +88,21 @@ jobs:
 
       - uses: ./.shared/.github/actions/install-claude-code
 
+      # The PR's title and body go to the action as a file, read from the event
+      # payload: as an input they'd reach the script as one environment string,
+      # which Linux caps at 128 KiB, and a PR body can be longer than that.
+      - name: Write the PR metadata
+        run: |
+          jq -r '.pull_request | "PR #\(.number) by \(.user.login): \(.title)\n\n\(.body // "")"' \
+            "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-meta.txt"
+
       - id: review
         uses: ./.shared/.github/actions/claude-review
         with:
           head: ${{ github.event.pull_request.head.sha }}
           base: refs/remotes/origin/${{ github.event.pull_request.base.ref }}
           default-branch: ${{ github.event.repository.default_branch }}
-          pr-meta: |-
-            PR #${{ github.event.pull_request.number }} by ${{ github.event.pull_request.user.login }}: ${{ github.event.pull_request.title }}
-
-            ${{ github.event.pull_request.body }}
+          pr-meta-file: ${{ runner.temp }}/pr-meta.txt
           inline: "true"
           budget-usd: ${{ inputs.budget-usd }}
           model: ${{ inputs.model }}
