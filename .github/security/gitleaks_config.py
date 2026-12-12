@@ -23,7 +23,7 @@ and nothing else. Each [[allowlists]] entry is:
 and narrow. With --gitleaks, gitleaks itself scans a set of made-up
 credentials twice, with its default rules and with the assembled config;
 every one the default rules flag must still be flagged, and every rule an
-allowance targets must flag at least one of them, or the check can't see
+allowance targets must be one they test (below), or the check can't see
 what the allowance hides: the regexes are
 tested by the engine that applies them, Go's RE2, which reads some syntax
 differently from Python's re (a POSIX class like [[:alnum:]] is one character
@@ -49,11 +49,15 @@ The values are generated here, not written in the file, so that the file
 doesn't trip the scan it configures, and so that they aren't the values the
 allowance's author had in mind, which a mistaken regex could miss by
 accident: GENERATED of them, seeded by the entry, so that what passes doesn't
-change between runs. gitleaks' default
-rules must flag at least one with `rule`, or the entry is an error; those
-they flag are canaries like the others. Python's first pass tests the
-regexes against their secrets and lines (it can't know their match without
-gitleaks), and the stopwords against their secrets.
+change between runs. The author can still choose the seed, by rewording the
+entry, so gitleaks' default rules must flag every one of them with `rule`, or
+the entry is an error: an allowance that hides even a small share of the
+rule's findings would then have to miss all GENERATED values, and no amount
+of rewording finds such a seed in practice. They are canaries like the
+others, and make `rule` a tested one; other rules their lines trigger aren't,
+since they may be triggered by fixed text the author chose. Python's first pass tests the regexes against their secrets and
+lines (it can't know their match without gitleaks), and the stopwords
+against their secrets.
 
 Anything else is an error, printed as a GitHub annotation, and the exit status
 is 1. The config goes to FILE, or to standard output; errors always go to
@@ -77,7 +81,7 @@ CANARY_KEYS = {"rule", "line", "alphabet", "length"}
 PLACEHOLDER = "{secret}"
 MIN_ALPHABET = 10  # with MIN_LENGTH, at least 10^8 possible values
 MIN_LENGTH, MAX_LENGTH = 8, 256
-GENERATED = 8
+GENERATED = 64  # an allowance hiding half the rule's findings passes one seed in 2^64
 REFUSED_KEYS = {
     "paths": "says where a finding is, so it would also hide a real secret added to that file later",
     "commits": "says where a finding is, so it would also hide a real secret in that commit",
@@ -318,14 +322,16 @@ def gitleaks_errors(config_text, gitleaks="gitleaks", extra=()):
         if len(builtin) < len(CANARIES) // 2:
             return [f"gitleaks flags only {len(builtin)} of {len(CANARIES)} made-up credentials with its "
                     "default rules, too few for the check to mean anything; update canaries()"]
-        # Each [[canaries]] entry has to describe credentials its rule flags.
+        # Each [[canaries]] entry has to describe credentials its rule flags,
+        # all of them, so that the backstop doesn't rest on the few it does.
         errors, groups = [], {}
         for n, c in enumerate(extra, len(CANARIES) + 1):
             groups.setdefault((c["origin"], c["rule"]), []).append(n)
         for (where, rule), ns in groups.items():
-            if not any((n, rule) in default for n in ns):
-                errors.append(f"{where}: gitleaks' rule {rule!r} flags none of the {len(ns)} credentials "
-                              "generated from it; check `rule`, `line`, `alphabet` and `length`")
+            if (flagged := sum((n, rule) in default for n in ns)) < len(ns):
+                errors.append(f"{where}: gitleaks' rule {rule!r} flags only {flagged} of the {len(ns)} "
+                              "credentials generated from it, and must flag them all; check `rule`, `line`, "
+                              "`alphabet` and `length`")
         if errors:
             return errors
         assembled, why = scan("assembled", config_text)
@@ -333,8 +339,11 @@ def gitleaks_errors(config_text, gitleaks="gitleaks", extra=()):
             return [f"gitleaks refused the assembled config: {why}"]
     # An allowance for a rule none of the made-up credentials trigger can't
     # hide one of them, however broad it is, so the comparison below would
-    # pass it: the backstop only covers rules it can test.
-    tested = {rule for _, rule in default}
+    # pass it: the backstop only covers rules it can test. Those are the ones
+    # canaries() triggers and the ones [[canaries]] entries name, all of whose
+    # values were flagged above; not others a [[canaries]] line happens to
+    # trigger, which could be with fixed text its author chose.
+    tested = {rule for n, rule in default if n <= len(CANARIES)} | {c["rule"] for c in extra}
     targeted = {r for e in tomllib.loads(config_text).get("allowlists", []) for r in e.get("targetRules", [])}
     errors = [f"no made-up credential triggers rule {rule!r}, so an allowance for it can't be checked; "
               "describe some in a [[canaries]] entry" for rule in sorted(targeted - tested)]

@@ -321,8 +321,29 @@ class WithGitleaks(unittest.TestCase):
                                    "alphabet = \"0123456789\"", wrong)
             self.assertNotEqual(text, DISCORD)
             errors = self.check(text)
-            self.assertTrue(any("x.toml, [[canaries]] #1: gitleaks' rule" in e and "flags none" in e
+            self.assertTrue(any("x.toml, [[canaries]] #1: gitleaks' rule" in e and "flags only 0 of" in e
                                 for e in errors), errors)
+
+    def test_a_canary_its_rule_flags_only_some_of_is_refused(self):
+        # A non-digit makes the rule miss a value; about 18% of them have none.
+        text = DISCORD.replace('alphabet = "0123456789"', 'alphabet = "0123456789a"')
+        self.assertNotEqual(text, DISCORD)
+        errors = self.check(text)
+        self.assertTrue(any("x.toml, [[canaries]] #1: gitleaks' rule" in e and "must flag them all" in e
+                            and "flags only 0 " not in e for e in errors), errors)
+
+    def test_a_canary_line_tests_only_its_own_rule(self):
+        # A fixed Slack token in the line triggers slack-bot-token on every
+        # value, but it's one value the author chose, so that rule isn't tested.
+        token = "xoxb-" + "1234567890-1234567890123-" + "AbCdEfGhIjKlMnOpQrStUvWx"
+        text = (DISCORD.replace("line = 'discord_id: \"{secret}\"'",
+                                "line = 'discord_id: \"{secret}\" slack_token = \"" + token + "\"'")
+                .replace('targetRules = ["discord-client-id"]', 'targetRules = ["discord-client-id", "slack-bot-token"]'))
+        self.assertEqual(text.count(token), 1)
+        self.assertIn("slack-bot-token", [f["RuleID"] for f in self.scan(
+            self.DEFAULT, [gc.exception_canaries(textwrap.dedent(text), "x")[0]["line"]])])
+        errors = self.check(text)
+        self.assertTrue(any("no made-up credential triggers rule 'slack-bot-token'" in e for e in errors), errors)
 
     def test_gitleaks_check_catches_a_broad_allowance_python_misses(self):
         errors = self.check(DISCORD.replace("regexes = ['^" + OWN_ID + "$']",
