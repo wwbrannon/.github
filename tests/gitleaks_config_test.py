@@ -45,6 +45,28 @@ def assemble(exceptions):
     return gc.assemble(SHARED_TEXT, textwrap.dedent(exceptions), "x.toml")
 
 
+# Not a real Discord ID: made up, and split so this file doesn't trip the scan.
+OWN_ID = "41852963" + "0718293046"
+DISCORD = """
+    [[canaries]]
+    rule = "discord-client-id"
+    line = 'discord_id: "{secret}"'
+    alphabet = "0123456789"
+    length = 18
+
+    [[allowlists]]
+    description = "the owner's own Discord ID"
+    targetRules = ["discord-client-id"]
+    regexes = ['^""" + OWN_ID + """$']
+"""
+
+
+def canary(**fields):
+    base = {"rule": "discord-client-id", "line": 'discord_id: "{secret}"', "alphabet": "0123456789", "length": 18}
+    base.update(fields)
+    return {k: v for k, v in base.items() if v is not None}
+
+
 def entry(**fields):
     base = {"description": "d", "targetRules": ["generic-api-key"], "regexes": ["^foo=bar$"]}
     base.update(fields)
@@ -136,6 +158,51 @@ class Checks(unittest.TestCase):
         self.assertEqual(gc.CANARIES, list(gc.canaries()))
         self.assertGreater(len(gc.CANARIES), 20)
 
+    def test_a_good_canary_is_accepted_and_left_out_of_the_config(self):
+        out, errors = assemble(DISCORD)
+        self.assertEqual(errors, [])
+        self.assertNotIn("canaries", tomllib.loads(out))
+        self.assertNotIn("{secret}", out)
+
+    def test_canary_checks(self):
+        def errors(**fields):
+            return gc.check_canary(canary(**fields), "c")
+        self.assertEqual(errors(), [])
+        for key in ("rule", "line", "alphabet", "length"):
+            self.assertTrue(errors(**{key: None}), key)
+        self.assertTrue(errors(rule=""))
+        self.assertTrue(errors(line="discord_id: 123"))  # no placeholder
+        self.assertTrue(errors(line="{secret} {secret}"))
+        self.assertTrue(errors(line="a\n{secret}"))
+        self.assertTrue(errors(alphabet="012345678"))  # 9 distinct
+        self.assertTrue(errors(alphabet="0011223344556677"))
+        self.assertTrue(errors(length=7))
+        self.assertTrue(errors(length=257))
+        self.assertTrue(errors(length=True))
+        self.assertTrue(errors(length="18"))
+        self.assertTrue(errors(extra=1))
+        self.assertTrue(gc.check_canary("not a table", "c"))
+        out, errs = gc.assemble(SHARED_TEXT, 'canaries = "no"\n', "x.toml")
+        self.assertIsNone(out)
+
+    def test_canaries_are_generated_deterministically(self):
+        a = gc.generated_canaries([canary()], "x.toml")
+        self.assertEqual(a, gc.generated_canaries([canary(alphabet="9876543210")], "x.toml"))
+        self.assertEqual(len(a), gc.GENERATED)
+        self.assertEqual(len({c["secret"] for c in a}), gc.GENERATED)
+        for c in a:
+            self.assertRegex(c["secret"], r"^[0-9]{18}$")
+            self.assertEqual(c["line"], 'discord_id: "' + c["secret"] + '"')
+            self.assertEqual((c["rule"], c["origin"]), ("discord-client-id", "x.toml, [[canaries]] #1"))
+        self.assertNotEqual(a, gc.generated_canaries([canary(length=19)], "x.toml"))
+
+    def test_broad_allowances_are_refused_against_the_repositorys_canaries(self):
+        for extra in ("regexes = ['^[0-9]{18}$']", 'regexTarget = "line"\nregexes = [\'discord_id: "\']',
+                      'stopwords = ["' + gc.generated_canaries([canary()], "x")[0]["secret"][:6] + '"]'):
+            out, errors = assemble(DISCORD.replace("regexes = ['^" + OWN_ID + "$']", extra))
+            self.assertIsNone(out, extra)
+            self.assertTrue(any("too broad" in e for e in errors), (extra, errors))
+
 
 @unittest.skipUnless(shutil.which("gitleaks"), "gitleaks isn't on PATH")
 class WithGitleaks(unittest.TestCase):
@@ -225,6 +292,52 @@ class WithGitleaks(unittest.TestCase):
         self.assertEqual(errors, [], "Python's check alone accepts this")
         errors = gc.gitleaks_errors(out)
         self.assertTrue(any("no made-up credential triggers rule 'private-key'" in e for e in errors), errors)
+
+    def check(self, exceptions):
+        """What the CLI's check finds, as gitleaks_errors messages."""
+        text = textwrap.dedent(exceptions)
+        out, errors = gc.assemble(SHARED_TEXT, text, "x.toml")
+        self.assertEqual(errors, [])
+        return gc.gitleaks_errors(out, extra=gc.exception_canaries(text, "x.toml"))
+
+    def test_a_canary_lets_an_allowance_for_its_rule_through(self):
+        self.assertEqual(self.check(DISCORD), [])
+        line = 'discord_id: "' + OWN_ID + '"'
+        self.assertEqual([f["RuleID"] for f in self.scan(self.DEFAULT, [line])], ["discord-client-id"])
+        out, _ = assemble(DISCORD)
+        self.assertEqual(self.scan(out, [line]), [])
+
+    def test_without_the_canary_the_rule_is_refused(self):
+        errors = self.check(DISCORD[DISCORD.index("[[allowlists]]"):])
+        self.assertTrue(any("no made-up credential triggers rule 'discord-client-id'" in e
+                            and "[[canaries]]" in e for e in errors), errors)
+
+    def test_a_canary_its_rule_doesnt_flag_is_refused(self):
+        for wrong in ("rule = \"discord-client-id\"\n    line = 'discord_id: \"{secret}\"'\n    "
+                      "alphabet = \"abcdefghijklmnop\"",  # not digits: the rule wants 18 of them
+                      "rule = \"github-pat\"\n    line = 'discord_id: \"{secret}\"'\n    "
+                      "alphabet = \"0123456789\""):
+            text = DISCORD.replace("rule = \"discord-client-id\"\n    line = 'discord_id: \"{secret}\"'\n    "
+                                   "alphabet = \"0123456789\"", wrong)
+            self.assertNotEqual(text, DISCORD)
+            errors = self.check(text)
+            self.assertTrue(any("x.toml, [[canaries]] #1: gitleaks' rule" in e and "flags none" in e
+                                for e in errors), errors)
+
+    def test_gitleaks_check_catches_a_broad_allowance_python_misses(self):
+        errors = self.check(DISCORD.replace("regexes = ['^" + OWN_ID + "$']",
+                                            "regexTarget = \"match\"\nregexes = ['^discord_id']"))
+        self.assertTrue(any("let gitleaks miss a made-up credential: discord-client-id on x.toml, [[canaries]] #1"
+                            in e for e in errors), errors)
+
+    def test_cli_uses_the_repositorys_canaries(self):
+        exceptions = os.path.join(self.dir, "exceptions.toml")
+        with open(exceptions, "w") as f:
+            f.write(textwrap.dedent(DISCORD))
+        run = subprocess.run([sys.executable, ".github/security/gitleaks_config.py", "--gitleaks", "gitleaks",
+                              SHARED, exceptions, "x.toml"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertIn(OWN_ID, run.stdout)
 
     def test_unknown_rule_fails_in_gitleaks(self):
         out, errors = assemble('''

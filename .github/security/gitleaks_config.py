@@ -8,8 +8,8 @@ SHARED is this repository's .github/security/gitleaks.toml, printed as is.
 EXCEPTIONS, if given, is the calling repository's
 .github/security/gitleaks-exceptions.toml as its default branch has it (the
 workflow reads it from there, never from the change under review), and NAME is
-that path, for messages. It may hold [[allowlists]] entries and nothing else,
-each of them:
+that path, for messages. It may hold [[allowlists]] and [[canaries]] entries
+and nothing else. Each [[allowlists]] entry is:
 
 - explained: a non-empty `description`;
 - scoped: a non-empty `targetRules`, the rule IDs it applies to (gitleaks
@@ -20,7 +20,7 @@ each of them:
   real secret added in that file or commit later, and so is `condition`, which
   only matters alongside them.
 
-and narrow. With --gitleaks, gitleaks itself scans a fixed set of made-up
+and narrow. With --gitleaks, gitleaks itself scans a set of made-up
 credentials twice, with its default rules and with the assembled config;
 every one the default rules flag must still be flagged, and every rule an
 allowance targets must flag at least one of them, or the check can't see
@@ -34,6 +34,26 @@ credentials in the part of a finding it is tested against, and no stopword may
 be shorter than four characters or occur in one of their secrets. Both are a
 backstop against an allowance that would let everything through, not a proof
 that one is safe; the review it gets on the way to the default branch is.
+
+The made-up credentials are canaries() here, plus any the calling repository
+describes for a rule they don't trigger, so that it can write an allowance for
+that rule without a change here first. A [[canaries]] entry has:
+
+- `rule`: the rule ID its credentials must trigger;
+- `line`: a line of text as the credential would appear in a file, with
+  `{secret}` once where its value goes;
+- `alphabet` and `length`: what the value is made of, at least
+  MIN_ALPHABET distinct characters and MIN_LENGTH to MAX_LENGTH of them.
+
+The values are generated here, not written in the file, so that the file
+doesn't trip the scan it configures, and so that they aren't the values the
+allowance's author had in mind, which a mistaken regex could miss by
+accident: GENERATED of them, seeded by the entry, so that what passes doesn't
+change between runs. gitleaks' default
+rules must flag at least one with `rule`, or the entry is an error; those
+they flag are canaries like the others. Python's first pass tests the
+regexes against their secrets and lines (it can't know their match without
+gitleaks), and the stopwords against their secrets.
 
 Anything else is an error, printed as a GitHub annotation, and the exit status
 is 1. The config goes to FILE, or to standard output; errors always go to
@@ -53,6 +73,11 @@ import tomllib
 import warnings
 
 ENTRY_KEYS = {"description", "targetRules", "regexTarget", "regexes", "stopwords"}
+CANARY_KEYS = {"rule", "line", "alphabet", "length"}
+PLACEHOLDER = "{secret}"
+MIN_ALPHABET = 10  # with MIN_LENGTH, at least 10^8 possible values
+MIN_LENGTH, MAX_LENGTH = 8, 256
+GENERATED = 8
 REFUSED_KEYS = {
     "paths": "says where a finding is, so it would also hide a real secret added to that file later",
     "commits": "says where a finding is, so it would also hide a real secret in that commit",
@@ -100,8 +125,47 @@ def bad_string(s):
     return None
 
 
-def check_entry(entry, where):
-    """The problems with one [[allowlists]] entry, as messages."""
+def check_canary(entry, where):
+    """The problems with one [[canaries]] entry, as messages."""
+    if not isinstance(entry, dict):
+        return [f"{where} isn't a table"]
+    errors = [f"{where}: unknown key `{key}` (allowed: {', '.join(sorted(CANARY_KEYS))})"
+              for key in sorted(entry) if key not in CANARY_KEYS]
+    for key in ("rule", "line", "alphabet"):
+        value = entry.get(key)
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"{where}: `{key}` is required, a non-empty string")
+        elif why := bad_string(value):
+            errors.append(f"{where}: `{key}` {why}")
+    line, alphabet, length = entry.get("line"), entry.get("alphabet"), entry.get("length")
+    if isinstance(line, str) and line.count(PLACEHOLDER) != 1:
+        errors.append(f"{where}: `line` must have {PLACEHOLDER} exactly once, where the value goes")
+    if isinstance(alphabet, str) and len(set(alphabet)) < MIN_ALPHABET:
+        errors.append(f"{where}: `alphabet` needs at least {MIN_ALPHABET} distinct characters, "
+                      "so that the values can't be listed")
+    if not isinstance(length, int) or isinstance(length, bool) or not MIN_LENGTH <= length <= MAX_LENGTH:
+        errors.append(f"{where}: `length` must be a whole number from {MIN_LENGTH} to {MAX_LENGTH}")
+    return errors
+
+
+def generated_canaries(entries, name):
+    """The made-up credentials described by checked [[canaries]] entries, as
+    canaries() gives them, plus the rule each must trigger and where it came
+    from; `match` is None, since only gitleaks knows it."""
+    out = []
+    for i, e in enumerate(entries, 1):
+        alphabet = "".join(sorted(set(e["alphabet"])))  # the same values however it's written
+        rng = random.Random(f"20261212:{e['rule']}:{e['line']}:{alphabet}:{e['length']}")
+        for _ in range(GENERATED):
+            secret = "".join(rng.choice(alphabet) for _ in range(e["length"]))
+            out.append({"secret": secret, "match": None, "line": e["line"].replace(PLACEHOLDER, secret),
+                        "rule": e["rule"], "origin": f"{name}, [[canaries]] #{i}"})
+    return out
+
+
+def check_entry(entry, where, canaries=CANARIES):
+    """The problems with one [[allowlists]] entry, as messages, tested
+    against these made-up credentials."""
     if not isinstance(entry, dict):
         return [f"{where} isn't a table"]
     errors = []
@@ -148,27 +212,39 @@ def check_entry(entry, where):
             continue
         if compiled.search(""):
             errors.append(f"{where}: regex {rx!r} matches the empty string, so it allows every finding")
-        elif hit := next((c for c in CANARIES if compiled.search(c[target])), None):
+        elif hit := next((c for c in canaries if c[target] is not None and compiled.search(c[target])), None):
             errors.append(f"{where}: regex {rx!r} is too broad: it allows a made-up "
                           f"credential ({target} {hit[target][:12]}...)")
     for word in stopwords:
         if len(word) < MIN_STOPWORD:
             errors.append(f"{where}: stopword {word!r} is shorter than {MIN_STOPWORD} characters")
-        elif any(word.lower() in c["secret"].lower() for c in CANARIES):
+        elif any(word.lower() in c["secret"].lower() for c in canaries):
             errors.append(f"{where}: stopword {word!r} is too broad: it occurs in a made-up credential")
     return errors
 
 
 def check_exceptions(doc, name):
     """The problems with a whole exceptions file, parsed, as messages."""
-    errors = [f"{name}: `{key}` isn't allowed here: only [[allowlists]] entries are"
-              for key in sorted(doc) if key != "allowlists"]
+    errors = [f"{name}: `{key}` isn't allowed here: only [[allowlists]] and [[canaries]] entries are"
+              for key in sorted(doc) if key not in ("allowlists", "canaries")]
+    canaries = doc.get("canaries", [])
+    if not isinstance(canaries, list):
+        errors.append(f"{name}: `canaries` must be an array of tables, [[canaries]]")
+        canaries = []
+    canary_errors = [e for i, c in enumerate(canaries, 1) for e in check_canary(c, f"{name}, [[canaries]] #{i}")]
+    errors += canary_errors
+    tested = CANARIES + (generated_canaries(canaries, name) if not canary_errors else [])
     entries = doc.get("allowlists", [])
     if not isinstance(entries, list):
         return errors + [f"{name}: `allowlists` must be an array of tables, [[allowlists]]"]
     for i, entry in enumerate(entries, 1):
-        errors += check_entry(entry, f"{name}, [[allowlists]] #{i}")
+        errors += check_entry(entry, f"{name}, [[allowlists]] #{i}", tested)
     return errors
+
+
+def exception_canaries(exceptions_text, name):
+    """The made-up credentials a checked exceptions file describes."""
+    return generated_canaries(tomllib.loads(exceptions_text).get("canaries", []), name)
 
 
 def toml_entry(entry):
@@ -210,10 +286,12 @@ def assemble(shared_text, exceptions_text=None, name="gitleaks-exceptions.toml")
 DEFAULT_CONFIG = "[extend]\nuseDefault = true\n"
 
 
-def gitleaks_errors(config_text, gitleaks="gitleaks"):
-    """The made-up credentials gitleaks flags with its default rules but not
+def gitleaks_errors(config_text, gitleaks="gitleaks", extra=()):
+    """The made-up credentials, canaries() and the extra ones from
+    generated_canaries(), that gitleaks flags with its default rules but not
     with config_text, as messages; or why the scan couldn't run."""
-    lines = [c["line"] for c in CANARIES]
+    lines = [c["line"] for c in CANARIES] + [c["line"] for c in extra]
+    origin = [f"line {n}" for n in range(1, len(CANARIES) + 1)] + [c["origin"] for c in extra]
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, "src")
         os.mkdir(src)
@@ -236,9 +314,20 @@ def gitleaks_errors(config_text, gitleaks="gitleaks"):
         default, why = scan("default", DEFAULT_CONFIG)
         if default is None:
             return [f"gitleaks failed with its default rules: {why}"]
-        if len(default) < len(lines) // 2:
-            return [f"gitleaks flags only {len(default)} of {len(lines)} made-up credentials with its "
+        builtin = {n for n, _ in default if n <= len(CANARIES)}
+        if len(builtin) < len(CANARIES) // 2:
+            return [f"gitleaks flags only {len(builtin)} of {len(CANARIES)} made-up credentials with its "
                     "default rules, too few for the check to mean anything; update canaries()"]
+        # Each [[canaries]] entry has to describe credentials its rule flags.
+        errors, groups = [], {}
+        for n, c in enumerate(extra, len(CANARIES) + 1):
+            groups.setdefault((c["origin"], c["rule"]), []).append(n)
+        for (where, rule), ns in groups.items():
+            if not any((n, rule) in default for n in ns):
+                errors.append(f"{where}: gitleaks' rule {rule!r} flags none of the {len(ns)} credentials "
+                              "generated from it; check `rule`, `line`, `alphabet` and `length`")
+        if errors:
+            return errors
         assembled, why = scan("assembled", config_text)
         if assembled is None:
             return [f"gitleaks refused the assembled config: {why}"]
@@ -248,9 +337,9 @@ def gitleaks_errors(config_text, gitleaks="gitleaks"):
     tested = {rule for _, rule in default}
     targeted = {r for e in tomllib.loads(config_text).get("allowlists", []) for r in e.get("targetRules", [])}
     errors = [f"no made-up credential triggers rule {rule!r}, so an allowance for it can't be checked; "
-              "add one to canaries() in wwbrannon/.github first" for rule in sorted(targeted - tested)]
-    return errors + [f"the allowances let gitleaks miss a made-up credential: {rule} on line "
-                     f"{n}, {lines[n - 1].strip()[:20]}..." for n, rule in sorted(default - assembled)]
+              "describe some in a [[canaries]] entry" for rule in sorted(targeted - tested)]
+    return errors + [f"the allowances let gitleaks miss a made-up credential: {rule} on "
+                     f"{origin[n - 1]}, {lines[n - 1].strip()[:20]}..." for n, rule in sorted(default - assembled)]
 
 
 def annotation(message, name):
@@ -282,7 +371,8 @@ def main(argv):
     name = args.name or args.exceptions or ""
     out, errors = assemble(shared, exceptions, name)
     if not errors and args.gitleaks:
-        errors = gitleaks_errors(out, args.gitleaks)
+        extra = exception_canaries(exceptions, name) if exceptions is not None else []
+        errors = gitleaks_errors(out, args.gitleaks, extra)
     for e in errors:
         print(annotation(e, name))
     if errors:
