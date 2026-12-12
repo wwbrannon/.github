@@ -49,18 +49,19 @@ The values are generated here, not written in the file, so that the file
 doesn't trip the scan it configures, and so that they aren't the values the
 allowance's author had in mind, which a mistaken regex could miss by
 accident: GENERATED of them, seeded so that what passes doesn't change
-between runs. The seed is `rule`, `alphabet` and `length`, not `line`,
-whose wording the author could vary freely to try seed after seed.
-gitleaks' default rules must flag every one of them with `rule`, or the
-entry is an error, so that the backstop doesn't rest on the few they do: a
-regex on the secret that allows a share p of the values described passes
-with chance (1 - p)^GENERATED, about 1 in 170 for p = 1%. They are canaries like the others, and make `rule` a
-tested one; other rules their lines trigger aren't, since they may be
-triggered by fixed text the author chose.
+between runs. The seed is `rule`, `alphabet` and `length`, not `line`, whose
+wording the author could vary freely to try seed after seed. gitleaks'
+default rules must flag every one of them with `rule`, as part of the
+secret it reports and not in other text in the line, or the entry is an error, so that the backstop
+doesn't rest on the few they do: a regex on the secret that allows a share p
+of the values described passes with chance (1 - p)^GENERATED, about 1 in 170
+for p = 1%. They are canaries like the others, and make `rule` a tested one;
+other rules their lines trigger aren't, since they may be triggered by fixed
+text the author chose.
 
 What they test is only what the entry describes: an allowance for values
-outside its alphabet or length, or for text around the secret other than its
-line, passes however much of the rule's findings it hides, so the review has
+outside its alphabet or length, or without a fixed prefix the line gives
+them, or for text around the secret other than its line, passes however much of the rule's findings it hides, so the review has
 to check that the entry covers the rule's format. Python's first pass tests
 the regexes against their secrets and lines (it can't know their match
 without gitleaks), and the stopwords against their secrets.
@@ -319,22 +320,28 @@ def gitleaks_errors(config_text, gitleaks="gitleaks", extra=()):
             if run.returncode != 0:
                 return None, run.stderr.strip()[-500:]
             with open(report, encoding="utf-8") as f:
-                return {(r["StartLine"], r["RuleID"]) for r in json.load(f)}, None
+                # The secret too: a line can hold two findings of one rule, and
+                # a [[canaries]] line fixed text that its rule flags.
+                return {(r["StartLine"], r["RuleID"], r["Secret"]) for r in json.load(f)}, None
 
         default, why = scan("default", DEFAULT_CONFIG)
         if default is None:
             return [f"gitleaks failed with its default rules: {why}"]
-        builtin = {n for n, _ in default if n <= len(CANARIES)}
+        builtin = {n for n, _, _ in default if n <= len(CANARIES)}
         if len(builtin) < len(CANARIES) // 2:
             return [f"gitleaks flags only {len(builtin)} of {len(CANARIES)} made-up credentials with its "
                     "default rules, too few for the check to mean anything; update canaries()"]
         # Each [[canaries]] entry has to describe credentials its rule flags,
-        # all of them, so that the backstop doesn't rest on the few it does.
-        errors, groups = [], {}
+        # all of them, so that the backstop doesn't rest on the few it does;
+        # with a secret that holds the generated value (a fixed prefix in the
+        # line, like ghp_, may be part of it), not with other text in the line.
+        errors, groups, secret_on = [], {}, {}
         for n, c in enumerate(extra, len(CANARIES) + 1):
             groups.setdefault((c["origin"], c["rule"]), []).append(n)
+            secret_on[n] = c["secret"]
         for (where, rule), ns in groups.items():
-            if (flagged := sum((n, rule) in default for n in ns)) < len(ns):
+            hits = {n for n, r, secret in default if r == rule and n in ns and secret_on[n] in secret}
+            if (flagged := len(hits)) < len(ns):
                 errors.append(f"{where}: gitleaks' rule {rule!r} flags only {flagged} of the {len(ns)} "
                               "credentials generated from it, and must flag them all; check `rule`, `line`, "
                               "`alphabet` and `length`")
@@ -349,12 +356,12 @@ def gitleaks_errors(config_text, gitleaks="gitleaks", extra=()):
     # canaries() triggers and the ones [[canaries]] entries name, all of whose
     # values were flagged above; not others a [[canaries]] line happens to
     # trigger, which could be with fixed text its author chose.
-    tested = {rule for n, rule in default if n <= len(CANARIES)} | {c["rule"] for c in extra}
+    tested = {rule for n, rule, _ in default if n <= len(CANARIES)} | {c["rule"] for c in extra}
     targeted = {r for e in tomllib.loads(config_text).get("allowlists", []) for r in e.get("targetRules", [])}
     errors = [f"no made-up credential triggers rule {rule!r}, so an allowance for it can't be checked; "
               "describe some in a [[canaries]] entry" for rule in sorted(targeted - tested)]
     return errors + [f"the allowances let gitleaks miss a made-up credential: {rule} on "
-                     f"{origin[n - 1]}, {lines[n - 1].strip()[:20]}..." for n, rule in sorted(default - assembled)]
+                     f"{origin[n - 1]}, {lines[n - 1].strip()[:20]}..." for n, rule, _ in sorted(default - assembled)]
 
 
 def annotation(message, name):

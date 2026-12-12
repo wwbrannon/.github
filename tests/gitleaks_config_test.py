@@ -348,6 +348,44 @@ class WithGitleaks(unittest.TestCase):
         errors = self.check(text)
         self.assertTrue(any("no made-up credential triggers rule 'slack-bot-token'" in e for e in errors), errors)
 
+    # An ID of the rule's own, fixed in a [[canaries]] line, beside the generated value.
+    FIXED_ID = "0" + "52963" + "071829304" + "618"
+
+    def test_a_canary_must_trigger_its_rule_with_the_generated_value(self):
+        # The fixed ID triggers the rule on every line; the letters never do.
+        text = (DISCORD.replace("line = 'discord_id: \"{secret}\"'",
+                                "line = 'discord_id: \"" + self.FIXED_ID + "\" {secret}'")
+                .replace('alphabet = "0123456789"', 'alphabet = "abcdefghij"')
+                .replace("regexes = ['^" + OWN_ID + "$']", "regexes = ['^[1-9][0-9]{17}$']"))
+        self.assertEqual(text.count(self.FIXED_ID), 1)
+        errors = self.check(text)
+        self.assertTrue(any("x.toml, [[canaries]] #1: gitleaks' rule" in e and "flags only 0 of" in e
+                            for e in errors), errors)
+
+    def test_a_fixed_prefix_in_the_line_is_part_of_the_secret(self):
+        # github-pat reports ghp_ and the value as its secret, which holds it.
+        errors = self.check('''
+            [[canaries]]
+            rule = "github-pat"
+            line = 'token = "ghp_{secret}"'
+            alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            length = 36
+        ''')
+        self.assertEqual(errors, [])
+
+    def test_hiding_the_generated_value_beside_a_fixed_one_is_caught(self):
+        # Both IDs are flagged; the allowance (on the match, which Python's
+        # pass can't test) hides the generated ones that don't start with 0,
+        # and leaves the fixed one, on the same line.
+        text = (DISCORD.replace("line = 'discord_id: \"{secret}\"'",
+                                "line = 'discord_id: \"" + self.FIXED_ID + "\" discord_id: \"{secret}\"'")
+                .replace("regexes = ['^" + OWN_ID + "$']",
+                         "regexTarget = \"match\"\nregexes = ['discord_id: \"[1-9]']"))
+        self.assertEqual(text.count(self.FIXED_ID), 1)
+        errors = self.check(text)
+        self.assertTrue(any("let gitleaks miss a made-up credential: discord-client-id on x.toml, [[canaries]] #1"
+                            in e for e in errors), errors)
+
     def test_gitleaks_check_catches_a_broad_allowance_python_misses(self):
         errors = self.check(DISCORD.replace("regexes = ['^" + OWN_ID + "$']",
                                             "regexTarget = \"match\"\nregexes = ['^discord_id']"))
