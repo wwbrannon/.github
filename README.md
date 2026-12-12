@@ -89,18 +89,18 @@ as below, so what is merged that way is a valid allowance. Each entry must
 have a `description` and `targetRules`, and say what an allowed finding looks
 like with `regexes` (tested against `regexTarget`: `secret`, the default,
 `match` or `line`) and/or `stopwords`. `paths` and `commits` are refused,
-since they would also hide a real secret added there later, and so is
-anything other than `[[allowlists]]` and `[[canaries]]` entries (below). As a
-backstop, the pinned gitleaks scans a set of made-up credentials with the
-assembled config, and every one its default rules flag must still be flagged,
-and an allowance may target only rules that flag at least one of them, the
-rules the backstop can test; this tests the
-regexes with gitleaks' own engine (Go's RE2), which reads some syntax, such as
-POSIX classes, differently from Python. A quicker first pass in Python names
-the entry at fault: no regex that matches the empty string or one of those
-credentials, and no stopword shorter than four characters or found in one.
-[`gitleaks_config.py`](.github/security/gitleaks_config.py) checks all this
-and assembles the config.
+since they would also hide a real secret added there later, and so is anything
+other than `[[allowlists]]` and `[[canaries]]` entries (below). As a backstop,
+the pinned gitleaks scans a set of made-up credentials with the assembled
+config, and every one its default rules flag must still be flagged, and an
+allowance may target only rules the backstop can test: those the built-in
+made-up credentials trigger, or that a `[[canaries]]` entry (below) names.
+This tests the regexes with gitleaks' own engine (Go's RE2), which reads some
+syntax, such as POSIX classes, differently from Python. A quicker first pass
+in Python names the entry at fault: no regex that matches the empty string or
+one of those credentials, and no stopword shorter than four characters or
+found in one. [`gitleaks_config.py`](.github/security/gitleaks_config.py)
+checks all this and assembles the config.
 
 The built-in made-up credentials trigger only the commonest rules. To allow
 a finding from another, describe credentials for it in a `[[canaries]]` entry
