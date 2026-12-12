@@ -48,16 +48,22 @@ that rule without a change here first. A [[canaries]] entry has:
 The values are generated here, not written in the file, so that the file
 doesn't trip the scan it configures, and so that they aren't the values the
 allowance's author had in mind, which a mistaken regex could miss by
-accident: GENERATED of them, seeded by the entry, so that what passes doesn't
-change between runs. The author can still choose the seed, by rewording the
-entry, so gitleaks' default rules must flag every one of them with `rule`, or
-the entry is an error: an allowance that hides even a small share of the
-rule's findings would then have to miss all GENERATED values, and no amount
-of rewording finds such a seed in practice. They are canaries like the
-others, and make `rule` a tested one; other rules their lines trigger aren't,
-since they may be triggered by fixed text the author chose. Python's first pass tests the regexes against their secrets and
-lines (it can't know their match without gitleaks), and the stopwords
-against their secrets.
+accident: GENERATED of them, seeded so that what passes doesn't change
+between runs. The seed is `rule`, `alphabet` and `length`, not `line`,
+whose wording the author could vary freely to try seed after seed.
+gitleaks' default rules must flag every one of them with `rule`, or the
+entry is an error, so that the backstop doesn't rest on the few they do: a
+regex on the secret that allows a share p of the values described passes
+with chance (1 - p)^GENERATED, about 1 in 170 for p = 1%. They are canaries like the others, and make `rule` a
+tested one; other rules their lines trigger aren't, since they may be
+triggered by fixed text the author chose.
+
+What they test is only what the entry describes: an allowance for values
+outside its alphabet or length, or for text around the secret other than its
+line, passes however much of the rule's findings it hides, so the review has
+to check that the entry covers the rule's format. Python's first pass tests
+the regexes against their secrets and lines (it can't know their match
+without gitleaks), and the stopwords against their secrets.
 
 Anything else is an error, printed as a GitHub annotation, and the exit status
 is 1. The config goes to FILE, or to standard output; errors always go to
@@ -81,7 +87,7 @@ CANARY_KEYS = {"rule", "line", "alphabet", "length"}
 PLACEHOLDER = "{secret}"
 MIN_ALPHABET = 10  # with MIN_LENGTH, at least 10^8 possible values
 MIN_LENGTH, MAX_LENGTH = 8, 256
-GENERATED = 64  # an allowance hiding half the rule's findings passes one seed in 2^64
+GENERATED = 512  # a regex allowing 1% of the values described passes about 1 time in 170
 REFUSED_KEYS = {
     "paths": "says where a finding is, so it would also hide a real secret added to that file later",
     "commits": "says where a finding is, so it would also hide a real secret in that commit",
@@ -159,7 +165,7 @@ def generated_canaries(entries, name):
     out = []
     for i, e in enumerate(entries, 1):
         alphabet = "".join(sorted(set(e["alphabet"])))  # the same values however it's written
-        rng = random.Random(f"20261212:{e['rule']}:{e['line']}:{alphabet}:{e['length']}")
+        rng = random.Random(f"20261212:{e['rule']}:{alphabet}:{e['length']}")  # not line: see above
         for _ in range(GENERATED):
             secret = "".join(rng.choice(alphabet) for _ in range(e["length"]))
             out.append({"secret": secret, "match": None, "line": e["line"].replace(PLACEHOLDER, secret),

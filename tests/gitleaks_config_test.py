@@ -195,6 +195,9 @@ class Checks(unittest.TestCase):
             self.assertEqual(c["line"], 'discord_id: "' + c["secret"] + '"')
             self.assertEqual((c["rule"], c["origin"]), ("discord-client-id", "x.toml, [[canaries]] #1"))
         self.assertNotEqual(a, gc.generated_canaries([canary(length=19)], "x.toml"))
+        # Rewording the line doesn't give new values to try.
+        b = gc.generated_canaries([canary(line='discord_id:  "{secret}" # v2')], "x.toml")
+        self.assertEqual([c["secret"] for c in a], [c["secret"] for c in b])
 
     def test_broad_allowances_are_refused_against_the_repositorys_canaries(self):
         for extra in ("regexes = ['^[0-9]{18}$']", 'regexTarget = "line"\nregexes = [\'discord_id: "\']',
