@@ -273,8 +273,11 @@ wrapper that installs the cache entry, runs `claude-review.sh` (`--runs N` for
 several independent reviews) and prints the review-pr skill's instructions,
 [`skill.md`](.github/actions/claude-review/skill.md), for `--print-skill`. So
 the wrapper and the skill's text update with the pin, like the workflows, and
-a repository keeps only the stub and a few-line `SKILL.md` that runs
-`scripts/review --print-skill`. `review.sh`'s header has the details.
+a repository keeps only the stub and a few-line `SKILL.md` that runs main's
+copy of the stub with `--print-skill`
+(`git show refs/remotes/origin/main:scripts/review | bash -s -- --print-skill`):
+main's, since a checked-out change could rewrite the stub, and `skill.md`
+tells the skill to run it that way throughout. `review.sh`'s header has the details.
 
 The stub needs `review.sh` at its pin, so a repository moves to the stub with
 or after its move to the release that added it.
