@@ -12,7 +12,8 @@ name: Claude review (reusable)
 # ready_for_review), with pull-requests: write. The caller decides whether
 # reviews are on (the README's example: the CLAUDE_REVIEW_ENABLED variable) and
 # passes one of the two credentials. The review criteria are the caller's, in
-# .github/claude-review/prompt.md on its default branch.
+# .github/claude-review/prompt.md on its default branch (put into the shared
+# base.md when that file is a project section; claude-review.sh says how).
 
 on:
   workflow_call:

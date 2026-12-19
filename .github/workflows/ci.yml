@@ -28,6 +28,8 @@ jobs:
           persist-credentials: false
       - name: Check the rules that keep these usable from other repositories
         run: python3 tests/check.py
+      - name: Test how the review engine assembles its criteria
+        run: python3 tests/claude_review_test.py
       # actionlint (in the security job) shellchecks the workflows' run:
       # blocks; this covers the scripts the actions run, with the same pin.
       # gitleaks is the security workflow's pin too, so that the config tests
