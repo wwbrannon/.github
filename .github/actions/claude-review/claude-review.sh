@@ -108,13 +108,18 @@ if [[ $(head -n 1 "$criteria_file") == "$section_marker" ]]; then
 	base_prompt="$engine_dir/base.md"
 	[[ $(grep -cxF '<!-- project section -->' "$base_prompt") == 1 ]] \
 		|| { echo "$base_prompt needs exactly one <!-- project section --> line" >&2; exit 1; }
-	awk -v section="$criteria_file" '
+	# The path goes through the environment: awk -v would read backslashes in
+	# it as escapes. A section it can't read fails the run rather than leaving
+	# the base without one.
+	section="$criteria_file" awk '
 		$0 == "<!-- project section -->" {
-			while ((getline line < section) > 0) if (n++) print line
+			while ((r = (getline line < ENVIRON["section"])) > 0) if (n++) print line
+			if (r < 0) exit 1
 			next
 		}
 		{ print }
-	' "$base_prompt" > "$work/criteria-assembled.md"
+	' "$base_prompt" > "$work/criteria-assembled.md" \
+		|| { echo "couldn't read the project section $criteria_file" >&2; exit 1; }
 	criteria_file="$work/criteria-assembled.md"
 fi
 if [[ -n $print_prompt ]]; then
@@ -333,8 +338,8 @@ if [[ -n ${CLAUDE_REVIEW_INLINE:-} ]]; then
 	' <<<"$review" > "$CLAUDE_REVIEW_INLINE"
 fi
 
-# The layout prompt.md gives for an interactive review, except that a finding
-# posted inline is only pointed to.
+# The layout base.md's Output section (or a complete prompt.md) gives for an
+# interactive review, except that a finding posted inline is only pointed to.
 rendered=$(jq -r --rawfile anchors "$anchors_file" '
 	($anchors | split("\n") | map({(.): true}) | add // {}) as $ok
 	| "## Claude review\n\n\(.summary)\n\n### Findings\n\n"

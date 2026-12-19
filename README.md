@@ -171,6 +171,10 @@ exactly `<!-- claude-review: project section -->`, and the engine puts it into
 repository shares: the ground rules, the severity scale and the output format
 the workflow parses. The shared part then moves with the pin instead of being
 copied. A `prompt.md` without that first line is a complete prompt, as before.
+An engine from before this release has no such check and would take a project
+section for the whole prompt, silently dropping the shared part, so move a
+repository's workflow pins to this release or later first, or in the same
+change that turns its `prompt.md` into a project section.
 
 ```yaml
 # .github/workflows/claude-review.yml
