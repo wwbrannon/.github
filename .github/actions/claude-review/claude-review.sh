@@ -5,6 +5,15 @@
 #
 #   claude-review.sh [HEAD [BASE]]      # defaults: HEAD=HEAD, BASE=refs/remotes/origin/<default branch>
 #   claude-review.sh --pr 42            # review a GitHub PR (needs gh)
+#   claude-review.sh --print-prompt     # print the assembled criteria, and stop
+#
+# prompt.md is either a complete prompt or, when its first line is exactly
+# <!-- claude-review: project section -->, only the project's part: what the
+# project is, its invariants and CI, what to look for and what counts as a
+# blocker. A project section goes into base.md, beside this script, at its
+# <!-- project section --> line; base.md holds what every repository shares
+# (ground rules, the severity scale, and the output format CI parses), so it
+# comes with the engine's pin instead of being copied into each repository.
 #
 # The criteria are read from the default branch (origin/main, say), as the PR
 # workflow reads them, never from the revision under review: a change can't
@@ -23,7 +32,7 @@
 # release of it), so they are no more the change's to rewrite than the criteria.
 #
 # Env: CLAUDE_REVIEW_PROMPT (a local criteria file instead of the default
-# branch's), CLAUDE_REVIEW_DEFAULT_BRANCH (default: what origin/HEAD names, else
+# branch's, complete or a project section), CLAUDE_REVIEW_DEFAULT_BRANCH (default: what origin/HEAD names, else
 # main), CLAUDE_REVIEW_OFFLINE (don't fetch: the refs are already local, as in
 # CI), CLAUDE_REVIEW_PR_META (PR title/body to pass along; --pr sets it from gh),
 # CLAUDE_REVIEW_PR_META_FILE (a file holding the same, used over the variable:
@@ -49,31 +58,11 @@ fi
 request=${CLAUDE_REVIEW_REQUEST:-}
 [[ -z $request || -f $request ]] || { echo "missing $request" >&2; exit 1; }
 
-pr_meta=${CLAUDE_REVIEW_PR_META:-}
-if [[ -n ${CLAUDE_REVIEW_PR_META_FILE:-} ]]; then
-	[[ -f $CLAUDE_REVIEW_PR_META_FILE ]] || { echo "missing $CLAUDE_REVIEW_PR_META_FILE" >&2; exit 1; }
-	pr_meta=$(cat "$CLAUDE_REVIEW_PR_META_FILE")
-fi
-if [[ ${1:-} == --pr ]]; then
-	pr=${2:?usage: --pr NUMBER}
-	head_ref=$(gh pr view "$pr" --json headRefOid -q .headRefOid)
-	base_ref=$(gh pr view "$pr" --json baseRefName -q .baseRefName)
-	[[ -n ${CLAUDE_REVIEW_OFFLINE:-} ]] || git fetch --quiet origin "$base_ref" "pull/$pr/head"
-	base_ref="refs/remotes/origin/$base_ref"
-	pr_meta=$(gh pr view "$pr" --json number,title,body,author \
-		-q '"PR #\(.number) by \(.author.login): \(.title)\n\n\(.body)"')
-else
-	head_ref=${1:-HEAD}
-	base_ref=${2:-refs/remotes/origin/$default_branch}
-fi
-# Untrusted, and placed inside <pr> tags: escaped so it can't close them.
-pr_meta=$(printf '%s' "$pr_meta" | sed 's/</\&lt;/g')
-
-head_sha=$(git rev-parse --verify "$head_ref^{commit}")
-base_sha=$(git merge-base "$base_ref" "$head_sha")
-if [[ $head_sha == "$base_sha" ]]; then
-	echo "nothing to review: $head_ref is already in $base_ref" >&2
-	exit 1
+section_marker='<!-- claude-review: project section -->'
+print_prompt=
+if [[ ${1:-} == --print-prompt ]]; then
+	(($# == 1)) || { echo "--print-prompt takes no other arguments" >&2; exit 2; }
+	print_prompt=1
 fi
 
 tmp_root=${CLAUDE_JOB_DIR:+$CLAUDE_JOB_DIR/tmp}
@@ -112,10 +101,68 @@ else
 		exit 1
 	}
 fi
+
+# A project section: put it into the shared base, in place of the marker line
+# there, and drop its own marker line.
+if [[ $(head -n 1 "$criteria_file") == "$section_marker" ]]; then
+	base_prompt="$engine_dir/base.md"
+	[[ $(grep -cxF '<!-- project section -->' "$base_prompt") == 1 ]] \
+		|| { echo "$base_prompt needs exactly one <!-- project section --> line" >&2; exit 1; }
+	# The path goes through the environment: awk -v would read backslashes in
+	# it as escapes. A section it can't read fails the run rather than leaving
+	# the base without one.
+	section="$criteria_file" awk '
+		$0 == "<!-- project section -->" {
+			while ((r = (getline line < ENVIRON["section"])) > 0) if (n++) print line
+			if (r < 0) exit 1
+			next
+		}
+		{ print }
+	' "$base_prompt" > "$work/criteria-assembled.md" \
+		|| { echo "couldn't read the project section $criteria_file" >&2; exit 1; }
+	criteria_file="$work/criteria-assembled.md"
+elif grep -qF 'claude-review: project section' "$criteria_file"; then
+	# A marker that is almost right (below a blank line, a trailing space or
+	# CR) would otherwise make the section the whole prompt, without the
+	# shared ground rules, and nothing would fail.
+	echo "$criteria_file names the project-section marker, but not as its exact first line; fix the marker (or drop it, for a complete prompt)" >&2
+	exit 1
+fi
+if [[ -n $print_prompt ]]; then
+	cat "$criteria_file"
+	exit 0
+fi
 if [[ -n $request ]]; then
 	prompt_file="$engine_dir/respond.md"
 else
 	prompt_file=$criteria_file
+fi
+
+pr_meta=${CLAUDE_REVIEW_PR_META:-}
+if [[ -n ${CLAUDE_REVIEW_PR_META_FILE:-} ]]; then
+	[[ -f $CLAUDE_REVIEW_PR_META_FILE ]] || { echo "missing $CLAUDE_REVIEW_PR_META_FILE" >&2; exit 1; }
+	pr_meta=$(cat "$CLAUDE_REVIEW_PR_META_FILE")
+fi
+if [[ ${1:-} == --pr ]]; then
+	pr=${2:?usage: --pr NUMBER}
+	head_ref=$(gh pr view "$pr" --json headRefOid -q .headRefOid)
+	base_ref=$(gh pr view "$pr" --json baseRefName -q .baseRefName)
+	[[ -n ${CLAUDE_REVIEW_OFFLINE:-} ]] || git fetch --quiet origin "$base_ref" "pull/$pr/head"
+	base_ref="refs/remotes/origin/$base_ref"
+	pr_meta=$(gh pr view "$pr" --json number,title,body,author \
+		-q '"PR #\(.number) by \(.author.login): \(.title)\n\n\(.body)"')
+else
+	head_ref=${1:-HEAD}
+	base_ref=${2:-refs/remotes/origin/$default_branch}
+fi
+# Untrusted, and placed inside <pr> tags: escaped so it can't close them.
+pr_meta=$(printf '%s' "$pr_meta" | sed 's/</\&lt;/g')
+
+head_sha=$(git rev-parse --verify "$head_ref^{commit}")
+base_sha=$(git merge-base "$base_ref" "$head_sha")
+if [[ $head_sha == "$base_sha" ]]; then
+	echo "nothing to review: $head_ref is already in $base_ref" >&2
+	exit 1
 fi
 
 git -C "$repo_root" worktree add --quiet --detach "$work/src" "$head_sha"
@@ -297,8 +344,8 @@ if [[ -n ${CLAUDE_REVIEW_INLINE:-} ]]; then
 	' <<<"$review" > "$CLAUDE_REVIEW_INLINE"
 fi
 
-# The layout prompt.md gives for an interactive review, except that a finding
-# posted inline is only pointed to.
+# The layout base.md's Output section (or a complete prompt.md) gives for an
+# interactive review, except that a finding posted inline is only pointed to.
 rendered=$(jq -r --rawfile anchors "$anchors_file" '
 	($anchors | split("\n") | map({(.): true}) | add // {}) as $ok
 	| "## Claude review\n\n\(.summary)\n\n### Findings\n\n"

@@ -201,7 +201,7 @@ check("no workflow puts a comment, review or PR body, or a diff hunk, in env",
       not big_env, "; ".join(big_env))
 
 short = []
-for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh"]:
+for f in reusable + [f"{ACTIONS}/claude-review/claude-review.sh", f"{ACTIONS}/claude-review/review.sh"]:
     for n, line in code_lines(text[f] if f in text else open(f).read()):
         rest = re.sub(r"refs/(remotes|heads)/origin/", "", line)
         if not re.search(r'>>\s*"?\$\{?GITHUB_(OUTPUT|ENV)', rest):  # an echo there sets a ref; elsewhere

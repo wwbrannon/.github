@@ -163,6 +163,19 @@ The review criteria are the calling repository's own, in
 `.github/claude-review/prompt.md`, read from its default branch, never from the
 change under review. The workflows here are the engine.
 
+`prompt.md` can be just the project's part of the prompt: what the project is,
+where its decisions are written down, what its CI checks, what to look for in
+priority order, and what counts as a blocker there. Its first line is then
+exactly `<!-- claude-review: project section -->`, and the engine puts it into
+[`base.md`](.github/actions/claude-review/base.md), which holds what every
+repository shares: the ground rules, the severity scale and the output format
+the workflow parses. The shared part then moves with the pin instead of being
+copied. A `prompt.md` without that first line is a complete prompt, as before.
+An engine from before this release has no such check and would take a project
+section for the whole prompt, silently dropping the shared part, so move a
+repository's workflow pins to this release or later first, or in the same
+change that turns its `prompt.md` into a project section.
+
 ```yaml
 # .github/workflows/claude-review.yml
 name: Claude review
@@ -246,13 +259,33 @@ works the same from any repository.
 
 `claude-review.sh` also runs locally, from a checkout of the repository to
 review: `bash path/to/.github/actions/claude-review/claude-review.sh --pr 42`.
+`--print-prompt` prints the criteria as a review would get them, project
+section and base combined.
+
+### Reviewing locally
+
+A calling repository runs the review before pushing with a short
+`scripts/review` stub ([project-template](https://github.com/wwbrannon/project-template)
+has it). The stub reads the commit its `claude-review.yml` pins on
+`origin/main`, fetches that commit into `~/.cache/wwbrannon-github/<sha>` once,
+and runs [`review.sh`](.github/actions/claude-review/review.sh) from it: the
+wrapper that installs the cache entry, runs `claude-review.sh` (`--runs N` for
+several independent reviews) and prints the review-pr skill's instructions,
+[`skill.md`](.github/actions/claude-review/skill.md), for `--print-skill`. So
+the wrapper and the skill's text update with the pin, like the workflows, and
+a repository keeps only the stub and a few-line `SKILL.md` that runs
+`scripts/review --print-skill`. `review.sh`'s header has the details.
+
+The stub needs `review.sh` at its pin, so a repository moves to the stub with
+or after its move to the release that added it.
 
 ## This repository's own CI
 
 - **`ci.yml`** runs the security workflow on this repository as a local call,
   so a pull request that changes it is tested by its own change, along with
-  `tests/check.py`, `tests/gitleaks_config_test.py` (with the pinned gitleaks)
-  and shellcheck. `check`, `security / gitleaks` and
+  `tests/check.py`, `tests/claude_review_test.py` (how the engine assembles
+  the review criteria, and the local wrapper's print modes),
+  `tests/gitleaks_config_test.py` (with the pinned gitleaks) and shellcheck. `check`, `security / gitleaks` and
   `security / actionlint` are required to merge.
 - **`claude-review.yml` and `claude-mention.yml`** call this repository's own
   reusable workflows **at `@main`**. A local call would run the review engine
