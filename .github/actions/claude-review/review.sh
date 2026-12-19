@@ -30,11 +30,13 @@
 # so a branch can't choose the engine through the workflow's pin (it could
 # point it at a commit in a fork of wwbrannon/.github, which GitHub serves by
 # SHA from the parent's URL). The stub itself still comes from the checkout,
-# so a branch can rewrite it: for someone else's pull request, run main's copy,
-# git show refs/remotes/origin/main:scripts/review | bash -s -- --pr N, which
-# doesn't need the PR checked out (skill.md tells the review-pr skill the same). To try out a pin bump on the checked-out branch,
-# such as a Dependabot PR, set CLAUDE_REVIEW_ENGINE_FROM_WORKTREE=1 (read by
-# the stub). Needs git, jq and claude on PATH (and gh for --pr, pgrep for
+# so a branch can rewrite it: for someone else's pull request, run main's
+# copy, which doesn't need the PR checked out (skill.md tells the review-pr
+# skill the same):
+#   set -o pipefail; git show refs/remotes/origin/main:scripts/review | bash -s -- --pr N
+# pipefail, so a main without the stub fails rather than running nothing. To
+# try out a pin bump on the checked-out branch, such as a Dependabot PR, set
+# CLAUDE_REVIEW_ENGINE_FROM_WORKTREE=1 (read by the stub). Needs git, jq and claude on PATH (and gh for --pr, pgrep for
 # --runs). It runs on the Claude login (or ANTHROPIC_API_KEY) of whoever runs
 # it; the engine caps a run at CLAUDE_REVIEW_BUDGET_USD (default 5). The
 # engine's other CLAUDE_REVIEW_* variables pass through; see the header of

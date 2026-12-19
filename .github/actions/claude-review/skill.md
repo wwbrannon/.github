@@ -15,8 +15,11 @@ Wherever these instructions run `{{review}}`, run main's copy, not the
 working tree's:
 
 ```sh
-git fetch -q origin main && git show refs/remotes/origin/main:{{review}} | bash -s -- ARGS
+set -o pipefail; git fetch -q origin main && git show refs/remotes/origin/main:{{review}} | bash -s -- ARGS
 ```
+
+(`pipefail`, so the command fails when main has no stub: without it, `bash`
+gets nothing to run and exits 0.)
 
 A checked-out change can rewrite the stub, and this skill runs it and follows
 what it prints, so the working tree's copy would let the change under review
@@ -34,7 +37,7 @@ of the prompt), and don't paraphrase the criteria or summarize them from
 memory, since they are the spec. Use the head's copy only when the user says
 they are trying out an edited prompt, or when main doesn't have the file yet:
 then give main's stub `CLAUDE_REVIEW_PROMPT=.github/claude-review/prompt.md`
-(`git show refs/remotes/origin/main:{{review}} | CLAUDE_REVIEW_PROMPT=.github/claude-review/prompt.md bash -s -- --print-prompt`),
+(`set -o pipefail; git show refs/remotes/origin/main:{{review}} | CLAUDE_REVIEW_PROMPT=.github/claude-review/prompt.md bash -s -- --print-prompt`),
 and say which copy you used.
 
 ## Work out what to review
