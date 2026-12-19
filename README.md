@@ -283,8 +283,9 @@ or after its move to the release that added it.
 
 - **`ci.yml`** runs the security workflow on this repository as a local call,
   so a pull request that changes it is tested by its own change, along with
-  `tests/check.py`, `tests/gitleaks_config_test.py` (with the pinned gitleaks)
-  and shellcheck. `check`, `security / gitleaks` and
+  `tests/check.py`, `tests/claude_review_test.py` (how the engine assembles
+  the review criteria, and the local wrapper's print modes),
+  `tests/gitleaks_config_test.py` (with the pinned gitleaks) and shellcheck. `check`, `security / gitleaks` and
   `security / actionlint` are required to merge.
 - **`claude-review.yml` and `claude-mention.yml`** call this repository's own
   reusable workflows **at `@main`**. A local call would run the review engine

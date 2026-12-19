@@ -14,6 +14,7 @@
   the engine.
 Needs only git: nothing here starts Claude.
 """
+import json
 import os
 import re
 import subprocess
@@ -55,8 +56,24 @@ def git(cwd, *args):
 base = open(os.path.join(ACTION, "base.md")).read()
 print("  base.md")
 check("one project-section line", base.splitlines().count(SPLICE) == 1)
-schema_fields = set(re.findall(r'"(summary|findings|checked|severity|title|path|line|problem|scenario|fix)"',
-                               open(ENGINE).read()))
+def schema_keys(node):
+    """Every property name in a JSON schema, nested ones included."""
+    keys = set()
+    if isinstance(node, dict):
+        keys.update(node.get("properties", {}))
+        for value in node.values():
+            keys |= schema_keys(value)
+    elif isinstance(node, list):
+        for value in node:
+            keys |= schema_keys(value)
+    return keys
+
+
+# The schema claude-review.sh passes to --json-schema, parsed, so a field added
+# there is checked too.
+m = re.search(r"^schema='(\{.*?^\})'$", open(ENGINE).read(), re.S | re.M)
+schema_fields = schema_keys(json.loads(m.group(1))) if m else set()
+check("finds the engine's JSON schema", len(schema_fields) >= 10, f"found {sorted(schema_fields)}")
 output = base.split("\n## Output\n", 1)[-1]
 missing = sorted(f for f in schema_fields if f"**{f}**" not in output)
 check("the Output section names every field of the schema", "\n## Output\n" in base and not missing,
