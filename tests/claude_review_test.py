@@ -6,7 +6,8 @@
 - base.md has one <!-- project section --> line, and the Output section the
   JSON schema in claude-review.sh asks for.
 - A prompt.md that starts with the project-section marker goes into base.md
-  at that line, without its marker; one that doesn't is used as it is.
+  at that line, without its marker; one that doesn't is used as it is,
+  unless it names the marker elsewhere, which fails the run.
 - The criteria come from the default branch, not the checked-out revision.
 - review.sh refuses to run without the pin, prints skill.md for
   --print-skill with the stub's name filled in, and passes --print-prompt to
@@ -97,6 +98,14 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run(["bash", ENGINE, "--print-prompt"], work, {"CLAUDE_REVIEW_PROMPT": full})
     check("a prompt without the marker is used as it is", r.stdout == "# A complete prompt\n\nno marker\n",
           r.stdout[:200] + r.stderr)
+    for name, text in [("below a blank line", f"\n{SECTION_MARKER}\n## The project\n"),
+                       ("with a trailing space", f"{SECTION_MARKER} \n## The project\n"),
+                       ("with a CR", f"{SECTION_MARKER}\r\n## The project\r\n")]:
+        with open(full, "w") as f:
+            f.write(text)
+        r = run(["bash", ENGINE, "--print-prompt"], work, {"CLAUDE_REVIEW_PROMPT": full})
+        check(f"a marker {name} fails the run", r.returncode == 1 and "exact first line" in r.stderr,
+              r.stdout[:200] + r.stderr)
     r = run(["bash", ENGINE, "--print-prompt", "HEAD"], work)
     check("--print-prompt takes no other arguments", r.returncode == 2, r.stderr)
 

@@ -121,6 +121,12 @@ if [[ $(head -n 1 "$criteria_file") == "$section_marker" ]]; then
 	' "$base_prompt" > "$work/criteria-assembled.md" \
 		|| { echo "couldn't read the project section $criteria_file" >&2; exit 1; }
 	criteria_file="$work/criteria-assembled.md"
+elif grep -qF 'claude-review: project section' "$criteria_file"; then
+	# A marker that is almost right (below a blank line, a trailing space or
+	# CR) would otherwise make the section the whole prompt, without the
+	# shared ground rules, and nothing would fail.
+	echo "$criteria_file names the project-section marker, but not as its exact first line; fix the marker (or drop it, for a complete prompt)" >&2
+	exit 1
 fi
 if [[ -n $print_prompt ]]; then
 	cat "$criteria_file"
